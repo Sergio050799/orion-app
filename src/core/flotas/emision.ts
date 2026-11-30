@@ -242,10 +242,10 @@ export function prepararEmision(e: EntradaEmision): ResultadoEmision {
         // Las plazas salen SOLAS de la ID de catálogo asignada (regla «ID = AÑO = PLAZAS»). Solo si alguien
         // las escribió a mano en PRE-EMISIÓN mandan esas; lo que traiga el estudio es el último recurso.
         const pzId = ver?.plazasId;
-        const plazasManual = (r['plazas_manual'] ?? '').trim();
+        const plazasManual = String(r['plazas_manual'] ?? '').trim();
         const plazas = plazasManual !== '' ? plazasManual
             : (idVeh && pzId) ? String(pzId.max)
-            : (r['plazas'] ?? '').trim();
+            : String(r['plazas'] ?? '').trim();   // puede llegar como número (dato de Silverdat)
         if (plazas !== '') {
             v.NUM_PLAZAS = plazas;
             // El sistema valida las plazas contra el rango de la ID («[0,0] Remolque incorrecta»): si quedan fuera, no se emite.

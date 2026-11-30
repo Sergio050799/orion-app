@@ -300,7 +300,7 @@ function vehiclesToTrabajoRows(vehicles: any[]): Record<string, string>[] {
     ...(v.sd_plantilla ? { sd_plantilla: v.sd_plantilla } : {}),
     ...(v.sd_mantener ? { sd_mantener: v.sd_mantener } : {}),
     puertas:              v.puertas > 0 ? String(v.puertas) : (v.puertas || ''),
-  }));
+  })).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v == null ? "" : String(v)])) as Record<string, string>);   // siempre texto (Silverdat da números)
 }
 
 // ─── CSS ─────────────────────────────────────────────────────────────────────

@@ -201,7 +201,9 @@ function Step3({
                 ...(v.sd_mantener ? { sd_mantener: v.sd_mantener } : {}),
             };
         });
-        return rows;
+        // Las filas de TRABAJO son siempre texto: Silverdat da algunos datos como número (plazas, puertas…) y un número
+        // suelto rompía las hojas que hacen .trim() (fallo «(r.plazas ?? "").trim is not a function» en EMISIÓN).
+        return rows.map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v == null ? '' : String(v)])));
     };
     const handleApply = () => onComplete(aFilas(discount));
 
