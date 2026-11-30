@@ -11,6 +11,7 @@ import {
   type FlotaCarpeta, type EstadoFlota,
 } from '@/core/flotas';
 import { hayGuardadosPendientes } from '@/core/flotas/carpeta';
+import { Versiones, type FotoVersion } from './components/Versiones';
 import { useToast } from '@/components/ui/Toast';
 import { useTarifa } from '@/core/flotas/primasContext';
 
@@ -710,6 +711,32 @@ export default function FlotasPage() {
     setTimeout(() => setSaveFlash(false), 1500);
   }, [flotaHeader, originalData, trabajoRows, sincoResultRows, ofertaRows]);
 
+  // ── Versiones de la flota («Oferta 1», «Oferta 2»…) ─────────────────────────
+  const [versionesAbierto, setVersionesAbierto] = useState(false);
+  // Cambia al recuperar una oferta: las hojas se montan de nuevo para leer la versión recuperada desde cero.
+  const [recarga, setRecarga] = useState(0);
+  const handleSaveRef = useRef<() => void>(() => {});
+  /** Guarda lo que hay en pantalla y espera a que el servidor lo confirme. */
+  const guardarAntesDeVersion = useCallback(async (): Promise<boolean> => {
+    handleSaveRef.current();
+    for (let i = 0; i < 160; i++) {
+      await new Promise(r => setTimeout(r, 150));
+      if (!hayGuardadosPendientes()) return true;
+    }
+    return false;
+  }, []);
+  const fotoEnCurso = useCallback((): FotoVersion => ({
+    original: originalRef.current?.getData() ?? originalData,
+    trabajo: trabajoRef.current?.getData() ?? trabajoRows,
+    oferta: ofertaRef.current?.getData() ?? ofertaRows,
+  }), [originalData, trabajoRows, ofertaRows]);
+  const descargarVersion = useCallback(async (foto: FotoVersion, etiqueta: string) => {
+    const c = carpetaActivaRef.current; if (!c) return;
+    const corredorNombre = c.corredor_id ? listarCorredores().find(x => x.id === c.corredor_id)?.nombre : undefined;
+    const snap = normalizarCarpeta({ ...c, ...(foto as Partial<FlotaCarpeta>), id: c.id, nombre: `${c.nombre} - ${etiqueta}`, estado: c.estado });
+    await descargarTodo(snap, corredorNombre);
+  }, []);
+
   const handleRefresh = useCallback(async () => {
     if (!carpetaActiva || isRefreshing) return;
     setIsRefreshing(true);
@@ -731,6 +758,19 @@ export default function FlotasPage() {
     } catch { /* si falla, mantiene estado actual */ }
     finally { setIsRefreshing(false); }
   }, [carpetaActiva, isRefreshing]);
+
+  handleSaveRef.current = handleSave;
+  /** Tras recuperar una oferta: se lee la flota del servidor y se abre de nuevo, con todas sus hojas desde cero. */
+  const trasRecuperarVersion = useCallback(async () => {
+    const id = carpetaActivaRef.current?.id; if (!id) return;
+    const fresh = await cargarCarpetaDelServidor(id);
+    if (!fresh) { toast('La oferta se ha recuperado, pero no se ha podido recargar la flota. Pulsa «Actualizar».', 'error'); return; }
+    const tab = activeTab;
+    guardarCarpeta(normalizarCarpeta(fresh));   // deja la copia local igual que el servidor
+    setRecarga(n => n + 1);
+    await handleSelectCarpeta(fresh);
+    setActiveTab(tab);
+  }, [activeTab, handleSelectCarpeta, toast]);
 
   const numVeh = carpetaActiva
     ? ((carpetaActiva.trabajo?.length > 0 ? carpetaActiva.trabajo : carpetaActiva.original)?.filter(r => r['matricula']?.trim()).length ?? 0)
@@ -842,6 +882,18 @@ export default function FlotasPage() {
         {!showCarpetaScreen && carpetaActiva && (
           <>
             {/* ── Estado drawer (portal) ── */}
+            {carpetaActiva && (
+              <Versiones
+                abierto={versionesAbierto}
+                onClose={() => setVersionesAbierto(false)}
+                carpetaId={carpetaActiva.id}
+                nombreFlota={carpetaActiva.nombre}
+                guardarAntes={guardarAntesDeVersion}
+                fotoEnCurso={fotoEnCurso}
+                onRecuperada={trasRecuperarVersion}
+                onDescargar={descargarVersion}
+              />
+            )}
             {estadoPopover && typeof document !== 'undefined' && createPortal(
               <>
                 <div className="dr-scrim open" onClick={() => setEstadoPopover(null)} />
@@ -972,6 +1024,7 @@ export default function FlotasPage() {
                   const first = (['EN ESTUDIO', 'ESTUDIADA', 'OFERTADA', 'CONTRATADA', 'RECHAZADA'] as EstadoFlota[]).find(s => s !== carpetaActiva.estado)!;
                   setEstadoPopover({ estado: first, motivo: MOTIVOS_RECHAZO[0], fechaVencimiento: '', comentario: '' });
                 }}>Cambiar estado</button>
+                <button className="mini" onClick={() => setVersionesAbierto(true)} title="Ofertas guardadas de esta flota">Versiones</button>
                 <button onClick={handleDownload} disabled={isDownloading} className="mini pri">{isDownloading ? 'Generando…' : 'Descargar todo'}</button>
               </div>
             </div>
@@ -1003,7 +1056,7 @@ export default function FlotasPage() {
                   onAbrirEstudio={() => setFichaMode(false)}
                 />
               ) : (
-                <div style={{ position: 'relative', height: '100%' }}>
+                <div key={`r${recarga}`} style={{ position: 'relative', height: '100%' }}>
                   {TABS.map(tab => (
                     <div key={tab} className="pane" style={{ display: activeTab === tab ? 'flex' : 'none' }}>
                       {tab === 'DATOS GENERALES' && carpetaActiva && (

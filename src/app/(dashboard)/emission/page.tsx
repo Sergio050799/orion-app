@@ -28,6 +28,9 @@ export default function EmissionPage() {
     // Tema con el que se cargó el iframe: fija el `src` para que no cambie (ni recargue) después.
     const [srcTheme, setSrcTheme] = useState<Theme | null>(null);
     const [theme, setTheme] = useState<Theme>('dark');
+    // true mientras la zona tiene abierto su panel lateral o un aviso: el marco sube por encima de la barra de ORION
+    // para que el panel se vea y se pueda tocar entero (antes su parte de arriba, con el botón de cerrar, quedaba debajo).
+    const [encima, setEncima] = useState(false);
 
     useEffect(() => {
         // Primer tema real al mount
@@ -47,6 +50,28 @@ export default function EmissionPage() {
         // Mismo origen (el iframe carga /api/v5/flotas-page): targetOrigin explícito, nunca '*'.
         iframeRef.current?.contentWindow?.postMessage({ type: 'orion-theme', theme: t }, window.location.origin);
     }, []);
+
+    useEffect(() => {
+        let t: ReturnType<typeof setTimeout> | null = null;
+        const alMensaje = (e: MessageEvent) => {
+            if (e.origin !== window.location.origin || e.source !== iframeRef.current?.contentWindow) return;
+            if (e.data?.type !== 'orion-overlay') return;
+            if (t) clearTimeout(t);
+            if (e.data.open) setEncima(true);
+            else t = setTimeout(() => setEncima(false), 380);   // espera a que el panel termine de salir
+        };
+        window.addEventListener('message', alMensaje);
+        return () => { window.removeEventListener('message', alMensaje); if (t) clearTimeout(t); };
+    }, []);
+
+    // El marco vive dentro del <main> de ORION, que tiene su propio nivel por debajo de la barra superior: mientras hay
+    // un panel abierto se sube ese contenedor (el z-index del marco solo no basta).
+    useEffect(() => {
+        const main = iframeRef.current?.closest('main') as HTMLElement | null;
+        if (!main) return;
+        main.style.zIndex = encima ? '60' : '';
+        return () => { main.style.zIndex = ''; };
+    }, [encima, srcTheme]);
 
     // Cambio de tema en caliente: postMessage, sin remontar el iframe.
     useEffect(() => {
@@ -72,6 +97,7 @@ export default function EmissionPage() {
                 border: 0,
                 margin: 0,
                 padding: 0,
+                zIndex: encima ? 9995 : undefined,
                 background: theme === 'light' ? '#ffffff' : '#0d111b',
             }}
             title="ORION Flotas v7"

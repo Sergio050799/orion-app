@@ -114,16 +114,28 @@ function Step3({
     onComplete,
     onBack,
     polizaMap,
+    onDescargarRellena,
+    onResubir,
+    resubiendo,
+    errorResubir,
 }: {
     vehicles: ProcessedVehicle[];
     onComplete: (rows: Record<string, string>[]) => void;
     onBack: () => void;
     polizaMap?: Record<string, string>;
+    /** Descarga la plantilla con estas filas ya escritas (para corregirla fuera y volver a subirla). */
+    onDescargarRellena: (filas: Record<string, string>[]) => Promise<void>;
+    /** Sube una plantilla corregida: sustituye a la anterior en este mismo panel. */
+    onResubir: (file: File) => void;
+    resubiendo: boolean;
+    errorResubir: string;
 }) {
     const [globalDiscount, setGlobalDiscount] = useState('0');
     const [tipoOverrides, setTipoOverrides] = useState<Record<string, string>>({});
     const [bulkFrom, setBulkFrom] = useState('');
     const [bulkTo, setBulkTo] = useState('');
+    const [descargando, setDescargando] = useState(false);
+    const resubirRef = useRef<HTMLInputElement>(null);
 
     const discount = Math.max(0, Math.min(100, parseFloat(globalDiscount) || 0));
 
@@ -145,10 +157,11 @@ function Step3({
 
     const cleanPoliza = (p: string) => p.replace(/[\s\-\.\/]/g, '');
 
-    const handleApply = () => {
+    /** Vehículos procesados → filas (las mismas que van a TRABAJO). `descuento` en %. */
+    const aFilas = (descuento: number): Record<string, string>[] => {
         const rows: Record<string, string>[] = vehicles.map(v => {
             const prima = parseFloat(v.prima_referencia || '0') || 0;
-            const finalPrima = prima * (1 - discount / 100);
+            const finalPrima = prima * (1 - descuento / 100);
             const polizaRaw = v.num_poliza_actual || polizaMap?.[v.matricula] || '';
             return {
                 matricula: v.matricula,
@@ -188,8 +201,9 @@ function Step3({
                 ...(v.sd_mantener ? { sd_mantener: v.sd_mantener } : {}),
             };
         });
-        onComplete(rows);
+        return rows;
     };
+    const handleApply = () => onComplete(aFilas(discount));
 
     // Total uses individual vehicle primas from Excel
     const totalPrima = vehicles.reduce((sum, v) => {
@@ -327,8 +341,18 @@ function Step3({
             {/* Actions */}
             <div className="s3act">
                 <button className="btn ghost" onClick={onBack}>Volver</button>
+                <button className="btn ghost" disabled={descargando} title="La plantilla con estos vehículos y lo que ha completado ORION, para corregirla en Excel"
+                    onClick={async () => { setDescargando(true); try { await onDescargarRellena(aFilas(0)); } finally { setDescargando(false); } }}>
+                    {descargando ? 'Generando…' : 'Descargar plantilla rellena'}
+                </button>
+                <button className="btn ghost" disabled={resubiendo} title="Sustituye a la plantilla anterior: los vehículos que ya no vengan se quitan"
+                    onClick={() => resubirRef.current?.click()}>
+                    {resubiendo ? 'Leyendo…' : 'Volver a subir plantilla'}
+                </button>
+                <input ref={resubirRef} type="file" accept=".xlsx,.xls" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onResubir(f); }} />
                 <button className="btn" onClick={handleApply}>Aplicar a Trabajo y continuar</button>
             </div>
+            {errorResubir && <div className="notice" role="alert" style={{ marginTop: 12 }}>{errorResubir}</div>}
         </div>
     );
 }
@@ -462,7 +486,7 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
     };
 
     // ── File parse ─────────────────────────────────────────────────────────────
-    const handleFile = async (file: File) => {
+    const handleFile = async (file: File): Promise<Record<string, string>[] | null> => {
         setParseError('');
         setUploadedRows(null);
         try {
@@ -549,8 +573,10 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
             });
             setFlotasMatch(matches);
             setUploadedRows(withPlate);
+            return withPlate;
         } catch (err: unknown) {
             setParseError((err instanceof Error ? err.message : null) || 'Error al leer el archivo');
+            return null;
         }
     };
 
@@ -735,19 +761,42 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
         runProcess(rows);
     };
 
-    const handleProcesar = () => {
-        if (!uploadedRows) return;
+    const procesarFilas = (filas: Record<string, string>[], modo: ProcessMode = mode) => {
         if (detectedHeaderRef.current && Object.keys(detectedHeaderRef.current).length > 0) {
             onHeaderUpdate?.(detectedHeaderRef.current);
         }
-        if (mode === 'sin') {
-            const vehicles = rowsToVehicles(uploadedRows);
+        if (modo === 'sin') {
+            const vehicles = rowsToVehicles(filas);
             setProcessedVehicles(vehicles);
             onVehiclesProcessed?.(vehicles);
             setPhase('confirm');
         } else {
-            checkAndRun(uploadedRows.filter(r => r['matricula']?.trim()));
+            checkAndRun(filas.filter(r => r['matricula']?.trim()));
         }
+    };
+    const handleProcesar = () => { if (uploadedRows) procesarFilas(uploadedRows); };
+
+    // ── Plantilla rellena y resubida desde el panel ya procesado ───────────────
+    const [resubiendo, setResubiendo] = useState(false);
+    const [errorResubir, setErrorResubir] = useState('');
+    const descargarRellena = async (filas: Record<string, string>[]) => {
+        const corredor = listarCorredores().find(c => c.id === carpetaActiva?.corredor_id)?.nombre;
+        const blob = await generarPlantillaExcel(carpetaActiva ?? undefined, listarCorredores().map(c => c.nombre), filas, corredor);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Plantilla_${(carpetaActiva?.nombre || 'Flotas').replace(/[^A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ _.-]+/g, ' ').trim()}.xlsx`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+    /** La plantilla corregida sustituye a la anterior: se vuelve a procesar entera con el mismo modo. */
+    const resubir = async (file: File) => {
+        setResubiendo(true); setErrorResubir('');
+        const filas = await handleFile(file);
+        setResubiendo(false);
+        if (!filas || filas.length === 0) { setErrorResubir('No se ha podido leer la plantilla o no trae vehículos. La anterior se mantiene.'); return; }
+        // Mismo modo con el que se procesó la anterior: si aquella no llevaba datos de Silverdat, esta tampoco los pide
+        procesarFilas(filas, processedVehicles.length > 0 ? (processedVehicles.some(v => v.sd_ok) ? 'con' : 'sin') : mode);
     };
 
     const handleRetry = async () => {
@@ -833,6 +882,10 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
                         onComplete={onComplete}
                         onBack={() => setPhase('input')}
                         polizaMap={polizaMap}
+                        onDescargarRellena={descargarRellena}
+                        onResubir={resubir}
+                        resubiendo={resubiendo}
+                        errorResubir={errorResubir}
                     />
                 ) : (
                     <>

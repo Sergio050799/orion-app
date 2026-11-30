@@ -66,6 +66,8 @@ h1,h2,h3{font-family:var(--font-display);margin:0}
   overflow-y:auto; padding:28px 36px 48px;
   font:15px/1.55 var(--font-body); letter-spacing:-.005em; -webkit-font-smoothing:antialiased;
   transform:translateX(102%); transition:transform .35s var(--ease-out);
+  /* la barra de scroll reserva su hueco: el contenido no cambia de ancho cuando la ficha crece (lectura → edición) */
+  scrollbar-gutter:stable; scrollbar-width:thin; overscroll-behavior:contain;
   /* fix 20/11: quitado container-type:inline-size + cqw del padding/h3.
      Al abrir un combo dentro, se recalculaba el container size y el drawer parecía encogerse. */
 }
@@ -1905,11 +1907,29 @@ function mCols(){$('#mCols').innerHTML=COLS.map(function(c){return '<label><inpu
 /* ── Drawer / modal ── */
 var dr=$('#drawer'),sc=$('#scrim'),mw=$('#mw'),md=$('#mdl'),lastFocus=null,pgScroll=null;
 function openDr(html){
-  if(!dr.classList.contains('open')){lastFocus=document.activeElement;pgScroll=$('#scroll').scrollTop}
-  dr.classList.remove('open');dr.innerHTML='<button class="x" aria-label="Cerrar" data-close>×</button>'+html;
+  /* Si el panel ya está abierto solo se cambia su contenido: antes se cerraba y volvia a entrar en cada repintado
+     (al pasar a edicion, guardar, cambiar de version...) y se veia encogerse y volver. */
+  var ya=dr.classList.contains('open');
+  if(!ya){lastFocus=document.activeElement;pgScroll=$('#scroll').scrollTop}
+  dr.innerHTML='<button class="x" aria-label="Cerrar" data-close>×</button>'+html;
   var i=0;[].forEach.call(dr.children,function(c){if(!c.classList.contains('x'))c.style.setProperty('--i',Math.min(i++,9))});
-  dr.scrollTop=0;void dr.offsetWidth;
+  dr.scrollTop=0;if(ya)return;void dr.offsetWidth;
   requestAnimationFrame(function(){dr.classList.add('open');sc.classList.add('open');setTimeout(function(){dr.focus({preventScroll:true})},40)});
+}
+/* Ofertas guardadas de la flota (se crean y se recuperan en Estudio; aquí solo se consultan) */
+var ETQ={guardada:'Guardada',enviada:'Enviada',aceptada:'Aceptada',descartada:'Descartada'};
+function versFicha(f){
+  var el0=$('#xVers',dr);
+  if(!f.realId){if(el0)el0.innerHTML='<p class="desc">Esta flota no tiene ofertas guardadas.</p>';return}
+  fetch('/api/flotas/carpetas/'+encodeURIComponent(f.realId)+'/versiones',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).catch(function(){return null}).then(function(j){
+    var el=$('#xVers',dr);if(!el||openId!==f.id)return;
+    if(!j){el.innerHTML='<p class="desc">No se han podido leer las ofertas guardadas.</p>';return}
+    var vs=j.versiones||[];
+    if(!vs.length){el.innerHTML='<p class="desc">Esta flota no tiene ofertas guardadas. Se guardan desde <b>Estudio</b>, con el botón «Versiones».</p>';return}
+    el.innerHTML='<table class="dtbl"><thead><tr><th>Oferta</th><th>Fecha</th><th>Veh.</th><th>Prima MMT</th><th>Etiqueta</th></tr></thead><tbody>'
+      +vs.map(function(v){return '<tr><td class="nm">'+esc(v.nombre)+(j.en_curso&&j.en_curso.igual_a===v.numero?' · en curso':'')+(v.nota?'<div style="font-weight:400;font-size:12.5px;color:var(--quiet)">'+esc(v.nota)+'</div>':'')+'</td><td>'+fd(String(v.creada_en).slice(0,10))+'</td><td>'+nf(v.num_vehiculos)+'</td><td>'+money(v.prima_mmt)+'</td><td>'+(ETQ[v.estado]||esc(v.estado))+'</td></tr>'}).join('')
+      +'</tbody></table>';
+  });
 }
 function leaveEdit(silent){
   if(!ed)return;var e=ed;ed=null;
@@ -1988,10 +2008,12 @@ function ficha(f,_v,force){
   var prima=k===C?l.pem:l.pof;
   h+='<h4>Del estudio</h4><div class="kv">'+kv('Estado',cap(f.estReal||k))+kv('Nº de vehículos',l.veh?nf(l.veh):'')+kv(k===C?'Prima contratada':'Prima del estudio',prima?money(prima):'')+kv('Última modificación',f.mod?fd(f.mod):(l.f?fd(l.f):''))+'</div>'
    +'<p class="desc" style="margin-top:10px">Los vehículos, las primas y las coberturas se trabajan en <b>Estudio</b>. Aquí se mantienen los datos de la flota.</p>';
+  h+='<h4>Ofertas guardadas</h4><div id="xVers"><p class="desc">Cargando…</p></div>';
   h+='<div class="dacts">'+(k==='EN ESTUDIO'?'<button class="mini" data-act="form">Cambiar estado</button>':k==='OFERTADA'?'<button class="mini" data-act="resp">Registrar respuesta</button>':'')+'</div>';
   h+='<div class="danger-zone"><p>'+(k===C?'<b>Borrar flota contratada.</b> Úsalo solo si se subió por error: se elimina con su estudio y su emisión. No se puede deshacer.':'<b>Borrar flota.</b> Se elimina con todo su estudio. No se puede deshacer.')+'</p><button class="mini danger" data-act="del">Borrar flota</button></div>';
   var keep=dr.scrollTop,was=dr.classList.contains('open')&&same;
   openDr(h);
+  versFicha(f);
   fx={f:f,cor:f.cor||''};
   combo($('#xCor',dr),{get:function(){return fx.cor},set:function(v){fx.cor=v},tops:[{v:'',l:'Sin corredor'}]});
   var ci=$('#xC',dr);
@@ -2249,6 +2271,10 @@ requestAnimationFrame(function(){requestAnimationFrame(function(){
   $$('.side .sg').forEach(function(el,i){el.style.setProperty('--i',i)});$$('.rv').forEach(function(el,i){el.style.transitionDelay=(i*.08)+'s';io.observe(el)});setTimeout(function(){$$('.rv').forEach(function(el){el.style.transitionDelay=''})},1800);
 })});
 (document.fonts&&document.fonts.ready?document.fonts.ready:Promise.resolve()).then(ul);setTimeout(ul,300);
+/* El panel lateral y los avisos van por encima de la barra de ORION: se avisa a la página para que suba este marco.
+   Sin esto, la parte de arriba del panel (con el botón de cerrar) quedaba debajo de la barra y no se podía tocar. */
+(function(){var ult=null;function avisa(){var on=$('#drawer').classList.contains('open')||!$('#mw').hidden;if(on===ult)return;ult=on;try{parent.postMessage({type:'orion-overlay',open:on},location.origin)}catch(e){}}
+new MutationObserver(avisa).observe($('#drawer'),{attributes:true,attributeFilter:['class']});new MutationObserver(avisa).observe($('#mw'),{attributes:true,attributeFilter:['hidden']});avisa()})();
 window.__orion={F:F,COR:COR,ficha:function(id,v){ficha(byId(id),v)},canFormal:canFormal,state:function(){return {fl:fl,sel:sel,ed:!!ed}}};
 })();
 

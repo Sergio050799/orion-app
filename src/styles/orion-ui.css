@@ -813,3 +813,17 @@
 }
 @container app (max-width:560px) { .pg.fa .fa-side { grid-template-columns:1fr; } .pg.fa .kpis.k4 { grid-template-columns:1fr; } .pg.fa .kpis.k4 .kpi { border-left:0; padding-left:0; min-height:0; } .pg.fa .kpis.k4 .kpi + .kpi { border-top:1px solid var(--line); } }
 @media (prefers-reduced-motion:reduce) { .pg.fa .fa-hoy, .pg.fa .fa-side, .pg.fa .fa-actbar, .pg.fa .fa-menu, .pg.fa .tbl.fa-t6 tbody tr { animation:none; } .pg.fa .fa-kbar i { transition:none; } }
+
+/* ── Panel «Versiones» de una flota (ofertas guardadas) ── */
+.dr-drawer .vs-ok { margin-top:14px; padding:12px 16px; border:1px solid var(--blue); border-radius:6px; font-size:14px; line-height:1.6; }
+.dr-drawer .vs-it { padding:16px 0 18px; border-bottom:1px solid var(--line); }
+.dr-drawer .vs-it:last-child { border-bottom:0; }
+.dr-drawer .vs-h { display:flex; align-items:center; gap:10px; }
+.dr-drawer .vs-h b { font:600 19px/1.2 var(--font-display); letter-spacing:-.03em; }
+.dr-drawer .vs-tag { font-size:11px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:var(--blue-2); border:1px solid var(--blue); border-radius:4px; padding:2px 7px; }
+.dr-drawer .vs-h .vs-sel { width:150px; margin-left:auto; padding-top:7px; padding-bottom:7px; font-size:13.5px; }
+.dr-drawer .vs-m { margin-top:6px; font-size:13.5px; color:var(--sub); line-height:1.6; font-variant-numeric:tabular-nums; }
+.dr-drawer .vs-n { margin-top:4px; font-size:13.5px; color:var(--quiet); font-style:italic; }
+.dr-drawer .vs .dacts { margin-top:12px; gap:8px; }
+.dr-drawer .vs .dtbl { font-size:13.5px; }
+.dr-drawer .vs .dtbl td { padding-top:8px; padding-bottom:8px; }
