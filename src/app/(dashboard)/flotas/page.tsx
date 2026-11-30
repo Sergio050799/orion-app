@@ -12,6 +12,7 @@ import {
 } from '@/core/flotas';
 import { hayGuardadosPendientes } from '@/core/flotas/carpeta';
 import { Versiones, type FotoVersion } from './components/Versiones';
+import { filasTexto, matriculaNorm, soloMatriculas, soloClaves } from '@/core/flotas/filas';
 import { useToast } from '@/components/ui/Toast';
 import { useTarifa } from '@/core/flotas/primasContext';
 
@@ -82,6 +83,11 @@ const EMPTY_HEADER: FlotaHeader = { cif: '', tomador: '', actividad: '', formaPa
 function normalizarCarpeta(c: FlotaCarpeta): FlotaCarpeta {
   return {
     ...c,
+    // filas siempre como texto, vengan de donde vengan (BD, versión recuperada, Automático)
+    ...(Array.isArray(c.original) ? { original: filasTexto(c.original) } : {}),
+    ...(Array.isArray(c.trabajo) ? { trabajo: filasTexto(c.trabajo) } : {}),
+    ...(Array.isArray(c.oferta) ? { oferta: filasTexto(c.oferta) } : {}),
+    ...(Array.isArray(c.sincoResultados) ? { sincoResultados: filasTexto(c.sincoResultados) } : {}),
     estado:    c.estado    ?? 'EN ESTUDIO',
     historico: c.historico ?? [],
     header: {
@@ -313,10 +319,23 @@ export default function FlotasPage() {
   const [carpetaActiva, setCarpetaActiva] = useState<FlotaCarpeta | null>(null);
   const [showCarpetaScreen, setShowCarpetaScreen] = useState(true);
   const [flotaHeader, setFlotaHeader] = useState<FlotaHeader>(EMPTY_HEADER);
-  const [originalData, setOriginalData] = useState<Record<string, string>[]>([]);
-  const [trabajoRows, setTrabajoRows] = useState<Record<string, string>[]>([]);
-  const [ofertaRows, setOfertaRows] = useState<Record<string, string>[]>([]);
-  const [sincoResultRows, setSincoResultRows] = useState<Record<string, string>[]>([]);
+  // Las filas de la flota son SIEMPRE texto: todo lo que entra en estos cuatro estados pasa por `filasTexto`
+  // (un número suelto, p. ej. las plazas de Silverdat, rompía las hojas que hacen .trim()).
+  type Filas = Record<string, string>[];
+  type Pon = (v: Filas | ((p: Filas) => Filas)) => void;
+  const [originalData, setOriginalDataCrudo] = useState<Filas>([]);
+  const [trabajoRows, setTrabajoRowsCrudo] = useState<Filas>([]);
+  const [ofertaRows, setOfertaRowsCrudo] = useState<Filas>([]);
+  const [sincoResultRows, setSincoResultRowsCrudo] = useState<Filas>([]);
+  const ponTexto = (pon: React.Dispatch<React.SetStateAction<Filas>>): Pon => v => pon(p => filasTexto(typeof v === 'function' ? v(p) : v));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const setOriginalData = useCallback(ponTexto(setOriginalDataCrudo), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const setTrabajoRows = useCallback(ponTexto(setTrabajoRowsCrudo), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const setOfertaRows = useCallback(ponTexto(setOfertaRowsCrudo), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const setSincoResultRows = useCallback(ponTexto(setSincoResultRowsCrudo), []);
   const [isDownloading, setIsDownloading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [saveFlash, setSaveFlash] = useState(false);
@@ -699,10 +718,10 @@ export default function FlotasPage() {
     const updated: FlotaCarpeta = {
       ...current,
       header: flotaHeader,
-      original: originalRef.current?.getData() ?? originalData,
-      trabajo: trabajoRef.current?.getData() ?? trabajoRows,
+      original: filasTexto(originalRef.current?.getData() ?? originalData),
+      trabajo: filasTexto(trabajoRef.current?.getData() ?? trabajoRows),
       sincoResultados: sincoResultRows,
-      oferta: ofertaRef.current?.getData() ?? ofertaRows,
+      oferta: filasTexto(ofertaRef.current?.getData() ?? ofertaRows),
     };
     guardarCarpeta(updated);
     carpetaActivaRef.current = updated;
@@ -710,6 +729,12 @@ export default function FlotasPage() {
     setSaveFlash(true);
     setTimeout(() => setSaveFlash(false), 1500);
   }, [flotaHeader, originalData, trabajoRows, sincoResultRows, ofertaRows]);
+
+  /** Datos guardados por matrícula (ID de catálogo, verificación): solo los de vehículos que siguen en Trabajo. */
+  const soloDeLaFlota = <V,>(mapa: Record<string, V> | undefined | null): Record<string, V> | undefined => {
+    const quedan = new Set(trabajoRowsRef.current.map(r => matriculaNorm(r['matricula'])).filter(Boolean));
+    return quedan.size > 0 ? soloClaves(mapa, quedan) : (mapa ?? undefined);
+  };
 
   // ── Versiones de la flota («Oferta 1», «Oferta 2»…) ─────────────────────────
   const [versionesAbierto, setVersionesAbierto] = useState(false);
@@ -1076,7 +1101,35 @@ export default function FlotasPage() {
                           onVehiclesProcessed={(vehicles) => {
                             patchCarpeta({ automaticoVehicles: vehicles });
                           }}
-                          onComplete={(rows) => {
+                          onComplete={(filas) => {
+                            const rows = filasTexto(filas);
+                            // La plantilla aplicada define la flota: los vehículos que ya no vienen se quitan también de
+                            // SINCO, de la oferta y de los datos guardados por matrícula, para que el estudio nuevo sea entero.
+                            const quedan = new Set(rows.map(r => matriculaNorm(r['matricula'])).filter(Boolean));
+                            if (quedan.size > 0) {
+                              const sinco = soloMatriculas(sincoResultRows, quedan);
+                              const ofertaAhora = ofertaRef.current?.getData() ?? ofertaRows;
+                              const oferta = soloMatriculas(ofertaAhora, quedan);
+                              const c = carpetaActivaRef.current;
+                              const antes = new Set((trabajoRef.current?.getData() ?? trabajoRows).map(r => matriculaNorm(r['matricula'])).filter(Boolean));
+                              const quitados = [...antes].filter(m => !quedan.has(m)).length;
+                              if (sinco !== sincoResultRows) setSincoResultRows(sinco);
+                              if (oferta !== ofertaAhora) { setOfertaRows(oferta); setTimeout(() => ofertaRef.current?.setData(oferta), 0); }
+                              if (c) {
+                                const cat = soloClaves(c.catalogoSeleccion, quedan), vok = soloClaves(c.verificacionOk, quedan), vreg = soloClaves(c.verificacionRegistro, quedan);
+                                if (cat !== c.catalogoSeleccion || vok !== c.verificacionOk || vreg !== c.verificacionRegistro)
+                                  patchCarpeta({ catalogoSeleccion: cat, verificacionOk: vok, verificacionRegistro: vreg } as Partial<FlotaCarpeta>, false);
+                              }
+                              // El guardado normal conserva en el servidor SINCO, oferta e ID de catálogo cuando llegan vacíos
+                              // (protección contra guardados parciales): la poda se confirma allí, tras los guardados en curso.
+                              if (c) void (async (id: string, mats: string[]) => {
+                                for (let i = 0; i < 80 && hayGuardadosPendientes(); i++) await new Promise(r => setTimeout(r, 150));
+                                await new Promise(r => setTimeout(r, 2600));   // deja salir el guardado automático de este cambio
+                                for (let i = 0; i < 80 && hayGuardadosPendientes(); i++) await new Promise(r => setTimeout(r, 150));
+                                await fetch(`/api/flotas/carpetas/${encodeURIComponent(id)}/podar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ matriculas: mats }) }).catch(() => null);
+                              })(c.id, [...quedan]);
+                              if (quitados > 0) toast(`${quitados} vehículo${quitados === 1 ? '' : 's'} menos: también se ha${quitados === 1 ? '' : 'n'} quitado de SINCO${sincoResultRows.length - sinco.length > 0 ? ` (${sincoResultRows.length - sinco.length} filas)` : ''} y de la oferta.`, 'success');
+                            }
                             setTrabajoRows(rows);
                             setOriginalData(rows);
                             setTimeout(() => {
@@ -1237,9 +1290,11 @@ export default function FlotasPage() {
                             if (guardaCatalogoRef.current) clearTimeout(guardaCatalogoRef.current);
                             guardaCatalogoRef.current = setTimeout(() => { const c = carpetaActivaRef.current; if (c) guardarCarpeta(c); }, 800);
                           }}
-                          onCatalogoChange={(selecciones) => {
+                          onCatalogoChange={(todas) => {
                             const cur = carpetaActivaRef.current;
                             if (!cur) return;
+                            // PRE-EMISIÓN recuerda también los vehículos que ya no están en la flota: esos no se guardan
+                            const selecciones = soloDeLaFlota(todas) ?? todas;
                             const updated = { ...cur, catalogoSeleccion: selecciones };
                             carpetaActivaRef.current = updated;   // las dos notificaciones de PRE-EMISIÓN llegan juntas: la segunda parte de esta
                             setCarpetaActiva(updated);
@@ -1247,7 +1302,8 @@ export default function FlotasPage() {
                             if (guardaCatalogoRef.current) clearTimeout(guardaCatalogoRef.current);
                             guardaCatalogoRef.current = setTimeout(() => { const c = carpetaActivaRef.current; if (c) guardarCarpeta(c); }, 800);
                           }}
-                          onVerificacionChange={(info, ok, registro) => {
+                          onVerificacionChange={(info, okTodas, registroTodas) => {
+                            const ok = soloDeLaFlota(okTodas) ?? okTodas, registro = soloDeLaFlota(registroTodas) ?? registroTodas;
                             setVerifInfo(info);
                             const cur = carpetaActivaRef.current;
                             if (cur && (JSON.stringify(cur.verificacionOk ?? {}) !== JSON.stringify(ok) || JSON.stringify(cur.verificacionRegistro ?? {}) !== JSON.stringify(registro))) {

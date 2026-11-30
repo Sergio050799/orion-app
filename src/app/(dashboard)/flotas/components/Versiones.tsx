@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { DetailDrawer } from '@/components/saas/DetailDrawer';
 
 /* Panel «Versiones» de una flota: la versión en curso + «Oferta 1», «Oferta 2»… (fotos completas del estudio).
-   La flota sigue siendo una sola en Dashboard, Flotas y Estudio. Las versiones no se borran. */
+   La flota sigue siendo una sola en Dashboard, Flotas y Estudio. Una oferta guardada se puede borrar (con confirmación). */
 
 type Fila = Record<string, string>;
 export interface FotoVersion { trabajo?: Fila[]; original?: Fila[]; oferta?: Fila[]; [k: string]: unknown }
@@ -78,19 +78,21 @@ export function Versiones({ abierto, onClose, carpetaId, nombreFlota, guardarAnt
   const [nota, setNota] = useState('');
   const [vista, setVista] = useState<{ modo: 'ver' | 'comparar'; v: Version; foto: FotoVersion } | null>(null);
   const [confirmar, setConfirmar] = useState<number | null>(null);
+  const [borrar, setBorrar] = useState<number | null>(null);
+  const [sig, setSig] = useState(1);
 
   const cargar = useCallback(async () => {
     try {
       const r = await fetch(base, { cache: 'no-store' });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error || 'No se han podido leer las versiones');
-      setLista(j.versiones ?? []); setEnCurso(j.en_curso ?? null); setError('');
+      setLista(j.versiones ?? []); setEnCurso(j.en_curso ?? null); setSig(j.siguiente ?? ((j.versiones?.[0]?.numero ?? 0) + 1)); setError('');
     } catch (e) { setError(e instanceof Error ? e.message : 'No se han podido leer las versiones'); }
   }, [base]);
 
   useEffect(() => {
     if (!abierto) return;
-    setVista(null); setConfirmar(null); setAviso(''); setNota(''); setLista(null);
+    setVista(null); setConfirmar(null); setBorrar(null); setAviso(''); setNota(''); setLista(null);
     // Primero se guarda lo que hay en pantalla: así el resumen de «en curso» es el real.
     let vivo = true;
     (async () => { await guardarAntes(); if (vivo) await cargar(); })();
@@ -98,7 +100,19 @@ export function Versiones({ abierto, onClose, carpetaId, nombreFlota, guardarAnt
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [abierto, carpetaId]);
 
-  const siguiente = (lista?.[0]?.numero ?? 0) + 1;
+  const siguiente = sig;
+
+  const eliminar = async (v: Version) => {
+    setOcupado(`del${v.numero}`); setError(''); setAviso('');
+    try {
+      const r = await fetch(`${base}/${v.numero}/borrar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j?.error || 'No se ha podido borrar la versión');
+      setAviso(`${v.nombre} borrada. La versión en curso no ha cambiado.`);
+      setBorrar(null); await cargar();
+    } catch (e) { setError(e instanceof Error ? e.message : 'No se ha podido borrar la versión'); }
+    finally { setOcupado(''); }
+  };
 
   const guardar = async () => {
     setOcupado('guardar'); setError(''); setAviso('');
@@ -160,7 +174,7 @@ export function Versiones({ abierto, onClose, carpetaId, nombreFlota, guardarAnt
       <h3>{nombreFlota || 'Flota'}</h3>
       {vista ? <Detalle vista={vista} enCurso={fotoEnCurso} volver={() => setVista(null)} /> : (
         <div className="vs">
-          <p className="desc">Cada oferta guardada es una foto completa del estudio: vehículos, coberturas y primas. La flota sigue siendo una sola; aquí se guarda su historia. Las ofertas no se borran.</p>
+          <p className="desc">Cada oferta guardada es una foto completa del estudio: vehículos, SINCO, coberturas y primas. La flota sigue siendo una sola; aquí se guarda su historia.</p>
           {error && <div className="confirm" role="alert">{error}</div>}
           {aviso && <div className="vs-ok" role="status">{aviso}</div>}
 
@@ -200,8 +214,18 @@ export function Versiones({ abierto, onClose, carpetaId, nombreFlota, guardarAnt
                 <button type="button" className="mini" disabled={!!ocupado} onClick={() => abrir(v, 'ver')}>{ocupado === `ver${v.numero}` ? 'Abriendo…' : 'Ver'}</button>
                 <button type="button" className="mini" disabled={!!ocupado} onClick={() => abrir(v, 'comparar')}>{ocupado === `comparar${v.numero}` ? 'Comparando…' : 'Comparar con en curso'}</button>
                 <button type="button" className="mini" disabled={!!ocupado} onClick={() => descargar(v)}>{ocupado === `bajar${v.numero}` ? 'Generando…' : 'Descargar'}</button>
-                <button type="button" className="mini" disabled={!!ocupado || enCurso?.igual_a === v.numero} title={enCurso?.igual_a === v.numero ? 'Ya es la versión en curso' : 'Ponerla como versión en curso'} onClick={() => setConfirmar(v.numero)}>Recuperar</button>
+                <button type="button" className="mini" disabled={!!ocupado || enCurso?.igual_a === v.numero} title={enCurso?.igual_a === v.numero ? 'Ya es la versión en curso' : 'Ponerla como versión en curso'} onClick={() => { setBorrar(null); setConfirmar(v.numero); }}>Recuperar</button>
+                <button type="button" className="mini danger" disabled={!!ocupado} title="Borrar esta oferta guardada" onClick={() => { setConfirmar(null); setBorrar(v.numero); }}>Borrar</button>
               </div>
+              {borrar === v.numero && (
+                <div className="confirm">
+                  ¿Borrar la {v.nombre}? Se elimina esta oferta guardada y no se puede deshacer. La versión en curso y las demás ofertas no cambian.
+                  <div className="row">
+                    <button type="button" className="mini pri" disabled={!!ocupado} onClick={() => eliminar(v)}>{ocupado === `del${v.numero}` ? 'Borrando…' : `Sí, borrar la ${v.nombre}`}</button>
+                    <button type="button" className="mini" disabled={!!ocupado} onClick={() => setBorrar(null)}>Cancelar</button>
+                  </div>
+                </div>
+              )}
               {confirmar === v.numero && (
                 <div className="confirm">
                   La {v.nombre} pasará a ser la versión en curso. Lo que hay ahora no se pierde: se guarda antes como Oferta {siguiente} (si tiene cambios).
