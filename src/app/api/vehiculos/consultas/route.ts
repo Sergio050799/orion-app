@@ -26,7 +26,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    if (body?.action === 'upsert' && body.consulta) body.consulta.creado_por = body.consulta.creado_por || usuarioDe(req);
+    if (body?.action === 'upsert' && body.consulta) body.consulta.creado_por = usuarioDe(req) || body.consulta.creado_por;
     const res  = await apiPost('/consultas-vehiculos', body);
     const data = await res.json();
     return NextResponse.json(data, { status: res.status });

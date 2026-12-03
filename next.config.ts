@@ -13,6 +13,19 @@ const nextConfig: NextConfig = {
     // serverComponentsExternalPackages moved to root
   },
   serverExternalPackages: ['@napi-rs/canvas', 'sharp', 'pdfjs-dist', 'canvas', 'jsdom', 'pg'],
+  // Cabeceras de seguridad en todas las respuestas. SAMEORIGIN (y no DENY) porque Flotas se pinta en un marco de la propia ORION.
+  async headers() {
+    return [{
+      source: '/:path*',
+      headers: [
+        { key: 'X-Content-Type-Options', value: 'nosniff' },
+        { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+        { key: 'Referrer-Policy', value: 'same-origin' },
+        { key: 'Strict-Transport-Security', value: 'max-age=31536000' },
+        { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+      ],
+    }];
+  },
 };
 
 export default nextConfig;

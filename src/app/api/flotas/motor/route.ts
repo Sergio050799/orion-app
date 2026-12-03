@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { apiGet, apiPost } from '@/lib/orionApi';
+import { sesionDe } from '@/lib/sesion';
 
 export const runtime = 'nodejs';
 
@@ -13,6 +13,10 @@ export async function GET(req: NextRequest) {
     const { searchParams } = req.nextUrl;
     const resource = searchParams.get('resource') ?? 'stats';
 
+    // Lista cerrada: `resource` acaba en la dirección de la API. Sin ella, «../usuarios» leería cualquier ruta.
+    if (!['stats', 'tipologias', 'params', 'catalogo', 'coberturas', 'primas-medias'].includes(resource)) {
+      return NextResponse.json({ error: 'Recurso no válido' }, { status: 400 });
+    }
     // Resources that accept pass-through query params
     const PASSTHROUGH = ['stats', 'catalogo', 'coberturas', 'primas-medias'];
     let path = resource === 'primas-medias' ? '/motor/primas-medias' : `/motor/${resource}`;
@@ -41,7 +45,8 @@ export async function POST(req: NextRequest) {
   try {
     const body   = await req.json();
     const action = body.action ?? 'diagnostico';
-    const username = req.headers.get('x-username') ?? '';
+    if (action !== 'diagnostico') return NextResponse.json({ error: 'Acción no válida' }, { status: 400 });
+    const username = sesionDe(req)?.usuario ?? '';
 
     let path = `/motor/${action}`;
     const res = await fetch(`${BASE}${path}`, {
@@ -62,7 +67,7 @@ export async function POST(req: NextRequest) {
 export async function PUT(req: NextRequest) {
   try {
     const body     = await req.json();
-    const username = req.headers.get('x-username') ?? '';
+    const username = sesionDe(req)?.usuario ?? '';
     const res = await fetch(`${BASE}/motor/params`, {
       method: 'PUT',
       headers: { ...HDRS, 'X-Username': username },

@@ -32,7 +32,8 @@ export function exportDocumentsToCsv(records: DocumentRecord[], filename: string
 
     const escapeCsv = (val: unknown) => {
         if (val === null || val === undefined) return '""';
-        const str = String(val).replace(/"/g, '""');
+        const crudo = String(val);
+        const str = (/^[=+\-@\t\r]/.test(crudo) ? "'" + crudo : crudo).replace(/"/g, '""');
         return `"${str}"`;
     };
 

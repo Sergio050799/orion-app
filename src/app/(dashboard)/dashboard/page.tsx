@@ -1129,6 +1129,63 @@ export default function DashboardPage() {
   // ── Render helpers ──────────────────────────────────────────────────────────
 
   // `ahora` es null en SSR y en el primer render de cliente: se pinta un hueco del mismo alto y se rellena al montar.
+  // Informe descargable: lo mismo que se ve en pantalla (con el ámbito elegido), en un Excel con varias hojas.
+  const descargarInforme = async () => {
+    try {
+      const { descargarInformeExcel, hoyIso } = await import('@/lib/informeExcel');
+      const ambito = scope === 'all' ? 'Toda la cartera' : scope.charAt(0) + scope.slice(1).toLowerCase();
+      const vehDe = (c: FlotaCarpeta) => c.vehiculosCount ?? ((c.trabajo?.length ?? 0) > 0 ? c.trabajo.length : (c.original?.length ?? 0));
+      const fecha = (s?: string) => { const d = s ? parseFechaFlexible(s) : null; return d ?? null; };
+      const nombreCor = (c: FlotaCarpeta) => (c.corredor_id ? corredorMap.get(c.corredor_id)?.nombre : '') ?? '';
+      const flotas = [...scopedCarpetas].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+      await descargarInformeExcel(`ORION Dashboard - ${ambito} - ${hoyIso()}`, {
+        titulo: 'ORION · Informe de cartera',
+        subtitulo: `Ámbito: ${ambito}`,
+        datos: [
+          ['Flotas en el ámbito', totalPortfolio],
+          ['Vehículos', totalVehiculos],
+          ['Flotas en toda la cartera', totalCartera],
+          ['Contratadas (toda la cartera)', contratadas],
+          ['Tasa de contratación', tasaContratacion, 'pct'],
+          ['Corredores activos', corredoresActivos],
+          ['Renovaciones en los próximos 2 meses', renovacionesProximas.length],
+          ['Flotas contratadas ya vencidas', flotasVencidas.length],
+          ...(['EN ESTUDIO', 'ESTUDIADA', 'OFERTADA', 'CONTRATADA', 'RECHAZADA'] as const).filter(e => (flotasEstadoCounts[e] ?? 0) > 0).map(e => [`Flotas · ${e.charAt(0) + e.slice(1).toLowerCase()}`, flotasEstadoCounts[e] ?? 0] as [string, number]),
+        ],
+      }, [
+        {
+          nombre: 'Flotas',
+          columnas: [{ t: 'Flota', w: 44 }, { t: 'CIF', w: 14 }, { t: 'Corredor', w: 40 }, { t: 'Estado', w: 14 }, { t: 'Vehículos', w: 11, f: 'entero' }, { t: 'Prima ofertada', w: 16, f: 'euros' }, { t: 'Vencimiento', w: 13, f: 'fecha' }, { t: 'Alta', w: 13, f: 'fecha' }],
+          filas: flotas.map(c => [c.nombre, c.header?.cif ?? '', nombreCor(c), c.estado ?? '', vehDe(c), primaDeFlota(c), fecha(c.header?.fechaVencimiento), fecha(c.creadaEn)]),
+          total: ['TOTAL', '', '', '', totalVehiculos, flotas.reduce((t, c) => t + primaDeFlota(c), 0), null, null],
+        },
+        {
+          nombre: 'Renovaciones',
+          columnas: [{ t: 'Flota', w: 44 }, { t: 'Corredor', w: 40 }, { t: 'Vencimiento', w: 13, f: 'fecha' }, { t: 'Días', w: 9, f: 'entero' }, { t: 'Situación', w: 20 }, { t: 'Vehículos', w: 11, f: 'entero' }],
+          filas: renovaciones.map(r => [r.carpeta.nombre, r.corredor?.nombre ?? '', r.fecha, r.dias, r.dias < 0 ? 'Vencida' : r.fecha <= limiteRenov ? 'Próximos 2 meses' : 'Más adelante', vehDe(r.carpeta)]),
+        },
+        {
+          nombre: 'Corredores',
+          columnas: [{ t: 'Corredor', w: 44 }, { t: 'Flotas', w: 10, f: 'entero' }, { t: '% del ámbito', w: 14, f: 'pct' }],
+          filas: corredoresStats.map(b => [b.nombre, b.total, totalPortfolio > 0 ? b.total / totalPortfolio * 100 : 0]),
+        },
+        {
+          nombre: 'Vehículos por categoría',
+          columnas: [{ t: 'Categoría', w: 20 }, { t: 'Tipología', w: 30 }, { t: 'En estudio', w: 12, f: 'entero' }, { t: 'Ofertados', w: 12, f: 'entero' }, { t: 'Contratados', w: 12, f: 'entero' }, { t: 'Rechazados y resto', w: 19, f: 'entero' }, { t: 'Total', w: 10, f: 'entero' }],
+          filas: vehiculosCatStats.flatMap(c => c.tipologias.map(t => [c.categoria, t.tipologia, t.estudio, t.ofertada, t.contratada, t.total - t.estudio - t.ofertada - t.contratada, t.total])),
+          total: ['TOTAL', '', ...(['estudio', 'ofertada', 'contratada'] as const).map(k => vehiculosCatStats.reduce((s, c) => s + c[k], 0)), vehiculosCatStats.reduce((s, c) => s + c.total - c.estudio - c.ofertada - c.contratada, 0), vehiculosCatStats.reduce((s, c) => s + c.total, 0)],
+        },
+        {
+          nombre: 'Evolución 12 meses',
+          columnas: [{ t: 'Mes', w: 8 }, { t: 'Flotas nuevas', w: 14, f: 'entero' }, { t: 'Flotas año anterior', w: 19, f: 'entero' }, { t: 'Vehículos', w: 12, f: 'entero' }, { t: 'Vehículos año anterior', w: 22, f: 'entero' }, { t: 'Primas en estudio', w: 18, f: 'euros' }, { t: 'Primas contratadas', w: 19, f: 'euros' }],
+          filas: series.labels.map((m, j) => [m, series.data.flotas.now[j], series.data.flotas.prev[j], series.data.vehiculos.now[j], series.data.vehiculos.prev[j], series.data.primas.now[j], series.contratada.now[j]]),
+        },
+      ]);
+    } catch {
+      showToast('No se pudo preparar el informe.');
+    }
+  };
+
   const hora     = ahora ? ahora.getHours() : null;
   const saludo   = hora === null ? '' : hora < 14 ? 'Buenos días' : hora < 21 ? 'Buenas tardes' : 'Buenas noches';
   const fechaHoy = ahora ? ahora.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
@@ -1331,7 +1388,7 @@ export default function DashboardPage() {
             <option value="RECHAZADA">Rechazadas</option>
           </select>
           <button
-            onClick={() => showToast('El informe descargable se diseña en la fase de informes.')}
+            onClick={descargarInforme}
             style={{ border: 'none', background: 'var(--blue)', color: '#fff', borderRadius: 5, padding: '12px 20px', fontSize: 13.5, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', transition: 'transform .16s,filter .16s' }}
             onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.filter = 'brightness(1.1)'; (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(-1px)'; }}
             onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.filter = ''; (e.currentTarget as HTMLButtonElement).style.transform = ''; }}

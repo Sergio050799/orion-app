@@ -673,6 +673,69 @@ export default function CorredoresPage() {
   const brokerRow = brokerDrawer ? rows.find(b => b.id === brokerDrawer.id) ?? allRows.find(b => b.id === brokerDrawer.id) : null;
   const brokerCarpetas = brokerRow ? carpetas.filter(f => f.corredor_id === brokerRow.id) : [];
 
+  // Informe descargable: los corredores que hay en pantalla (con filtros, búsqueda y orden) y sus flotas.
+  const descargarInforme = async () => {
+    try {
+      const { descargarInformeExcel, hoyIso } = await import('@/lib/informeExcel');
+      const R = filteredDir;
+      const filtros = [scope === 'all' ? 'Toda la cartera' : SN[scope as StateId] ?? scope, fSuc ? 'Sucursal: ' + (fSuc === '_' ? 'sin asignar' : sucName(fSuc)) : '', fCom ? 'Comercial: ' + (fCom === '_' ? 'sin asignar' : fCom) : '', queryDeb ? `Búsqueda: «${queryDeb}»` : ''].filter(Boolean).join(' · ');
+      const ids = new Map(R.map(b => [b.id, b]));
+      const enAmbito = (f: FlotaCarpeta) => scope === 'all' || scope === normalizeEstado(f.estado);
+      const flotas = carpetas.filter(f => f.corredor_id && ids.has(f.corredor_id) && enAmbito(f))
+        .sort((a, b) => (ids.get(a.corredor_id!)!.nombre.localeCompare(ids.get(b.corredor_id!)!.nombre, 'es')) || a.nombre.localeCompare(b.nombre, 'es'));
+      const nT = sum(R.map(b => b.nT)), cT = sum(R.map(b => b.cT));
+      // Flotas cuyo corredor ya no existe (se dio de baja o se fusionó): no salen en ninguna fila, así que se listan aparte.
+      const existentes = new Set(corredores.map(x => x.id));
+      const huerfanas = (fSuc === '' && fCom === '' && !queryDeb) ? carpetas.filter(f => f.corredor_id && !existentes.has(f.corredor_id) && enAmbito(f)).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')) : [];
+      const hojas = [
+        {
+          nombre: 'Corredores',
+          columnas: [
+            { t: 'Corredor', w: 44 }, { t: 'CIF', w: 14 }, { t: 'Código', w: 12 }, { t: 'Perceptor', w: 12 }, { t: 'Sucursal', w: 13 }, { t: 'Comercial', w: 26 },
+            { t: 'Comisión base', w: 14, f: 'pct' as const }, { t: 'Comisión extra', w: 14, f: 'pct' as const }, { t: 'Periodicidad', w: 13 },
+            { t: 'Flotas', w: 9, f: 'entero' as const }, ...STATES.map(s => ({ t: s.name, w: 12, f: 'entero' as const })),
+            { t: 'Vehículos', w: 11, f: 'entero' as const }, { t: 'Tasa contratación', w: 17, f: 'pct' as const }, { t: 'Prima ofertada', w: 16, f: 'euros' as const },
+            { t: 'Email', w: 30 }, { t: 'Teléfono', w: 14 },
+          ],
+          filas: R.map(b => [b.nombre, b.cif ?? '', b.codigo ?? '', b.idPerceptor ?? '', b.sucursal ? sucName(b.sucursal) : '', b.comercial ?? '', num(b.comisionBase), b.ext, b.periodicidad ?? '',
+            b.n, ...STATES.map(s => b.ss[s.id] ?? 0), b.veh, b.tasa, b.prima, b.email ?? '', b.telefono ?? '']),
+          total: ['TOTAL', '', '', '', '', '', null, null, '', sum(R.map(b => b.n)), ...STATES.map(s => sum(R.map(b => b.ss[s.id] ?? 0))), sum(R.map(b => b.veh)), nT ? cT / nT * 100 : null, sum(R.map(b => b.prima)), '', ''],
+        },
+        {
+          nombre: 'Flotas asignadas',
+          columnas: [{ t: 'Corredor', w: 44 }, { t: 'Flota', w: 44 }, { t: 'CIF', w: 14 }, { t: 'Estado', w: 14 }, { t: 'Vehículos', w: 11, f: 'entero' as const }, { t: 'Prima ofertada', w: 16, f: 'euros' as const }],
+          filas: flotas.map(f => [ids.get(f.corredor_id!)!.nombre, f.nombre, f.header?.cif ?? '', SN[normalizeEstado(f.estado)], getVehicleCount(f), primaDeFlota(f)]),
+        },
+        ...(unassigned.length ? [{
+          nombre: 'Flotas sin corredor',
+          columnas: [{ t: 'Flota', w: 44 }, { t: 'CIF', w: 14 }, { t: 'Estado', w: 14 }, { t: 'Vehículos', w: 11, f: 'entero' as const }, { t: 'Prima ofertada', w: 16, f: 'euros' as const }],
+          filas: [...unassigned].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map(f => [f.nombre, f.header?.cif ?? '', SN[normalizeEstado(f.estado)], getVehicleCount(f), primaDeFlota(f)]),
+        }] : []),
+        ...(huerfanas.length ? [{
+          nombre: 'Corredor no encontrado',
+          columnas: [{ t: 'Flota', w: 44 }, { t: 'CIF', w: 14 }, { t: 'Estado', w: 14 }, { t: 'Vehículos', w: 11, f: 'entero' as const }, { t: 'Prima ofertada', w: 16, f: 'euros' as const }, { t: 'Corredor que tenía (identificador)', w: 34 }],
+          filas: huerfanas.map(f => [f.nombre, f.header?.cif ?? '', SN[normalizeEstado(f.estado)], getVehicleCount(f), primaDeFlota(f), f.corredor_id ?? '']),
+        }] : []),
+      ];
+      await descargarInformeExcel(`ORION Corredores - ${hoyIso()}`, {
+        titulo: 'ORION · Informe de corredores',
+        subtitulo: filtros,
+        datos: [
+          ['Corredores', R.length],
+          ['Flotas asignadas', sum(R.map(b => b.n))],
+          ['Vehículos', sum(R.map(b => b.veh))],
+          ['Tasa de contratación', nT ? cT / nT * 100 : 0, 'pct'],
+          ['Comisión base media (ponderada por flotas)', wmean(R), 'pct'],
+          ['Prima ofertada', sum(R.map(b => b.prima)), 'euros'],
+          ['Flotas sin corredor', unassigned.length],
+          ...(huerfanas.length ? [['Flotas con un corredor que ya no existe', huerfanas.length] as [string, number]] : []),
+        ],
+      }, hojas);
+    } catch {
+      showToast('No se pudo preparar el informe.');
+    }
+  };
+
   // Acciones
   function openDrawer(d: DrawerState) {
     setDrawer(d);
@@ -770,7 +833,7 @@ export default function CorredoresPage() {
           <div className="actions">
             <button className="btn" onClick={() => openDrawer({ mode: 'form', brokerId: null })}>Nuevo corredor</button>
             <button className="btn ghost" onClick={() => openDrawer({ mode: 'comerciales' })}>Nuevo comercial</button>
-            <button className="btn ghost" onClick={() => showToast('El informe descargable se diseña en la fase de informes.')}>Descargar informe</button>
+            <button className="btn ghost" onClick={descargarInforme}>Descargar informe</button>
           </div>
         </section>
 

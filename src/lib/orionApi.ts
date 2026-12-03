@@ -21,7 +21,25 @@ function respuestaSegura(res: Response): Response {
   });
 }
 
+/** Un trozo de dirección que viene del navegador (un id) y va a formar parte de la ruta de la API.
+ *  Codificado no puede salirse de su sitio («../usuarios», «?x=») ni añadir parámetros. */
+export function seg(v: unknown): string {
+  const s = String(v ?? '');
+  if (!s || s === '.' || s === '..' || s.length > 200) throw new Error('Identificador no válido');
+  return encodeURIComponent(s);
+}
+
+/** Última barrera: ninguna llamada a la API puede llevar una ruta que suba de carpeta. */
+function rutaSegura(path: string): string {
+  const ruta = path.split('?')[0];
+  let plana = ruta;
+  try { plana = decodeURIComponent(ruta); } catch { throw new Error('Ruta no válida'); }
+  if (!ruta.startsWith('/') || /(^|\/)\.\.?(\/|$)/.test(plana) || /[\\\u0000-\u001f]/.test(plana) || plana.includes('//')) throw new Error('Ruta no válida');
+  return path;
+}
+
 export async function apiGet(path: string): Promise<Response> {
+  rutaSegura(path);
   const pedir = () => fetch(`${BASE}${path}`, { headers: HEADERS, cache: 'no-store' });
   try {
     return respuestaSegura(await pedir());
@@ -33,6 +51,7 @@ export async function apiGet(path: string): Promise<Response> {
 }
 
 export async function apiPost(path: string, body: unknown): Promise<Response> {
+  rutaSegura(path);
   return respuestaSegura(await fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: HEADERS,
@@ -41,6 +60,7 @@ export async function apiPost(path: string, body: unknown): Promise<Response> {
 }
 
 export async function apiPut(path: string, body: unknown): Promise<Response> {
+  rutaSegura(path);
   return respuestaSegura(await fetch(`${BASE}${path}`, {
     method: 'PUT',
     headers: HEADERS,

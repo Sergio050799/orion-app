@@ -71,7 +71,7 @@ function buildPdfHtml(stats: CatStats[], fecha: string, logoSrc: string): string
     const prefix = c.categoria.split(' ')[0];
     return c.tipologias.map((tip, idx) => {
       const pct = c.total > 0 ? Math.round((tip.total / c.total) * 100) : 0;
-      const label = `${prefix} · ${tip.tipologia}`;
+      const label = `${prefix} · ${tip.tipologia}`.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       return `<tr>
         <td>${idx === 0 ? `<strong>${label}</strong>` : label}</td>
         <td class="num">${tip.estudio}</td>

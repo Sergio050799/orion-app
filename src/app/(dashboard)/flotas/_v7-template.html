@@ -2189,7 +2189,7 @@ function nueva(){
 /* ── Exportar (CSV con BOM que abre en Excel) ── */
 function descargar(mode,list){
   var R=list||(mode==='all'?visible():mode==='sin'?visible().filter(function(f){return !f.cif}):scoped());R=R.slice().sort(cmpF);
-  var q=function(v){v=String(v==null?'':v);return /[;"\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+  var q=function(v){var num=typeof v==='number';v=String(v==null?'':v);if(!num&&/^[=+\-@\t\r]/.test(v))v="'"+v;return /[;"\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
   var rows=[['Flota','CIF','Código corredor','Corredor','Sucursal','Comercial','Estado','Versión','Vehículos','Prima ofertada','Prima emitida','Fecha vencimiento']].concat(R.map(function(f){var l=last(f),cr=byR(f.cor),cm=byC(l.cm);return [f.nombre,f.cif,cr?cr.code:'',cr?cr.n:'',SUC[f.suc],cm?cm.n:'',cap(l.e),'v'+l.v,l.veh,l.pof?nf(l.pof,2):'',l.e===C?nf(l.pem,2):'',l.vto?fd(l.vto):'']}));
   var blob=new Blob(['﻿'+rows.map(function(r){return r.map(q).join(';')}).join('\r\n')],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');
   a.href=URL.createObjectURL(blob);a.download='flotas_'+(mode||'seleccion')+'_'+TODAY_ISO+'.csv';document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},500);

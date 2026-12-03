@@ -190,7 +190,10 @@ function buildPdfHtml(data: {
     if (nacional > 0 && internacional === 0) return `Nacional (${nf(nacional)})`;
     return ambitoLabel;
   })();
-  const escObs = data.observacion ? data.observacion.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') : '';
+  // El HTML se escribe tal cual en una ventana de ORION: cualquier texto que venga de la flota (nombre, tipologías del
+  // Excel del corredor, corredor…) se escapa para que nunca pueda colar etiquetas ni código.
+  const esc = (v: unknown) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const escObs = data.observacion ? esc(data.observacion) : '';
   const totalSol = primasSol.reduce((a, r) => a + r.total, 0);
   const totalMmt = mmtRows.reduce((a, r) => a + (r.total ?? 0), 0);
   const dif      = totalMmt - totalSol;
@@ -200,15 +203,15 @@ function buildPdfHtml(data: {
   const fleetName = data.carpetaNombre?.trim() || header?.tomador?.trim() || data.tomadoresArr?.[0]?.trim() || '';
 
   const brandrow = (slim = false) => `<div class="ph${slim ? ' slim' : ''}">
-  <div class="ph-l"><b>MMT Seguros</b>${slim ? `<span>${fleetName || 'Análisis técnico de flotas'}</span>` : '<span>Departamento Técnico</span>'}</div>
-  <div class="ph-r">${[corredorLabel, dateStr].filter(Boolean).join(' · ')}</div>
+  <div class="ph-l"><b>MMT Seguros</b>${slim ? `<span>${esc(fleetName || 'Análisis técnico de flotas')}</span>` : '<span>Departamento Técnico</span>'}</div>
+  <div class="ph-r">${esc([corredorLabel, dateStr].filter(Boolean).join(' · '))}</div>
 </div>`;
 
   // Pivot rows
   const pivotRows = pivot.tipos.map(tipo => {
     const total = pivot.cobs.reduce((a, c) => a + (pivot.counts[tipo]?.[c] ?? 0), 0);
     return `<tr>
-      <td>${tipo}</td>
+      <td>${esc(tipo)}</td>
       <td class="cnt"><b>${nf(total)}</b></td>
       ${pivot.cobs.map(c => `<td class="cnt">${nf(pivot.counts[tipo]?.[c] ?? 0)}</td>`).join('')}
     </tr>`;
@@ -219,14 +222,14 @@ function buildPdfHtml(data: {
 
   // Hero strip: todos los datos relevantes del estudio en una única tira.
   const heroHtml = `<div class="hero">
-    ${data.fechaVctoDisplay ? `<div><small>Vencimiento</small><strong>${data.fechaVctoDisplay}</strong></div>` : ''}
-    ${ambitoTxt             ? `<div><small>Ámbito</small><strong>${ambitoTxt}</strong></div>` : ''}
-    ${header?.cif           ? `<div><small>CIF / NIF</small><strong>${header.cif}</strong></div>` : ''}
+    ${data.fechaVctoDisplay ? `<div><small>Vencimiento</small><strong>${esc(data.fechaVctoDisplay)}</strong></div>` : ''}
+    ${ambitoTxt             ? `<div><small>Ámbito</small><strong>${esc(ambitoTxt)}</strong></div>` : ''}
+    ${header?.cif           ? `<div><small>CIF / NIF</small><strong>${esc(header.cif)}</strong></div>` : ''}
     ${numTomadores > 1      ? `<div><small>Tomadores</small><strong>${nf(numTomadores)}</strong></div>` : ''}
-    ${formaPago             ? `<div><small>Forma de pago</small><strong>${formaPago}</strong></div>` : ''}
+    ${formaPago             ? `<div><small>Forma de pago</small><strong>${esc(formaPago)}</strong></div>` : ''}
     <div><small>ADR</small><strong>${adrActivo ? 'Sí' : 'No'}</strong></div>
-    ${corredorNombre        ? `<div><small>Correduría</small><strong>${corredorNombre}</strong></div>` : ''}
-    ${corredorComercial     ? `<div><small>Comercial</small><strong>${corredorComercial}</strong></div>` : ''}
+    ${corredorNombre        ? `<div><small>Correduría</small><strong>${esc(corredorNombre)}</strong></div>` : ''}
+    ${corredorComercial     ? `<div><small>Comercial</small><strong>${esc(corredorComercial)}</strong></div>` : ''}
   </div>`;
 
   // SINCO — metricstrip global + tabla tipología en una sola sección (igual que V4)
@@ -237,7 +240,7 @@ function buildPdfHtml(data: {
     ).join('');
     const tipoRows = (sincoPorTipo && sincoPorTipo.length > 1)
       ? sincoPorTipo.map(({ tipologia, resumen: r }) => `<tr>
-          <td>${tipologia}</td>
+          <td>${esc(tipologia)}</td>
           <td class="cnt">${nf(r.totalVehiculos)}</td>
           <td class="cnt">${nf(r.vehiculosConSinco)}</td>
           <td class="cnt">${nf(r.totalSiniestros)}</td>
@@ -297,7 +300,7 @@ function buildPdfHtml(data: {
       const difRow = (mmt?.total ?? 0) - r.total;
       const difCls = difRow < 0 ? ' neg' : difRow > 0 ? ' pos' : '';
       return `<tr>
-        <td><strong>${r.tipo}</strong><span class="minor">${r.cob}</span></td>
+        <td><strong>${esc(r.tipo)}</strong><span class="minor">${esc(r.cob)}</span></td>
         <td class="cnt">${nf(r.count)}</td>
         <td class="num">${r.media ? fmtEur2(r.media) : '—'}</td>
         <td class="num">${r.total ? fmtEur(r.total) : '—'}</td>
@@ -345,7 +348,7 @@ function buildPdfHtml(data: {
   const totalPages = 1 + nPrimasPages + covChunks.length;
 
   return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
-<title>Informe — ${fleetName || header?.tomador || 'MMT Seguros'}</title>
+<title>Informe — ${esc(fleetName || header?.tomador || 'MMT Seguros')}</title>
 <style>
 @page{size:A4;margin:0}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -420,7 +423,7 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;color:var(--ink)}
 <article class="page">
 ${brandrow(false)}
 <div class="kicker">ANÁLISIS TÉCNICO DE FLOTAS</div>
-<h1 class="report-title">${fleetName || 'Informe de estudio de flota'}</h1>
+<h1 class="report-title">${esc(fleetName || 'Informe de estudio de flota')}</h1>
 <p class="subtitle">Composición del riesgo, siniestralidad y comparativa económica</p>
 ${heroHtml}
 <section class="report-section">
@@ -430,7 +433,7 @@ ${heroHtml}
     <thead><tr>
       <th>Tipo</th>
       <th class="cnt">Nº Veh.</th>
-      ${pivot.cobs.map(c => `<th class="cnt">${c || '—'}</th>`).join('')}
+      ${pivot.cobs.map(c => `<th class="cnt">${esc(c || '—')}</th>`).join('')}
     </tr></thead>
     <tbody>${pivotRows}</tbody>
     <tbody><tr class="total">
@@ -463,7 +466,7 @@ ${sinco ? `<section class="report-section section-break">
 ${primaChunks.map((chunk, pi) => `<article class="page">
 ${brandrow(true)}
 <div class="kicker">ANÁLISIS ECONÓMICO</div>
-<h1 class="report-title">${fleetName || 'Comparativa de primas'}</h1>
+<h1 class="report-title">${esc(fleetName || 'Comparativa de primas')}</h1>
 ${pi === 0 ? `<p class="subtitle">Importes anuales — Prima solicitada (corredor) vs Prima MMT (ORION base)</p>` : ''}
 ${buildPrimasSection(chunk, pi === primaChunks.length - 1, pi, primaChunks.length)}
 <div class="footer">
@@ -475,13 +478,13 @@ ${buildPrimasSection(chunk, pi === primaChunks.length - 1, pi, primaChunks.lengt
 ${covChunks.map((chunk, ci) => `<article class="page">
 ${brandrow(true)}
 <div class="kicker">ANEXO DE CONDICIONES</div>
-<h1 class="report-title">${fleetName || 'Coberturas del estudio'}</h1>
+<h1 class="report-title">${esc(fleetName || 'Coberturas del estudio')}</h1>
 ${ci === 0 ? `<p class="subtitle">Relación de garantías declaradas según modalidad y tipología. Las condiciones definitivas corresponden a la póliza emitida.</p>` : ''}
 <div class="coverage-grid">
   ${chunk.map(({ titulo, tipologias, garantias }) => `<section class="coverage">
-    <h3>${titulo}</h3>
-    ${tipologias && tipologias.length > 0 ? `<div class="type">${tipologias.join(' · ')}</div>` : ''}
-    <ul>${garantias.map(g => `<li>${g}</li>`).join('')}</ul>
+    <h3>${esc(titulo)}</h3>
+    ${tipologias && tipologias.length > 0 ? `<div class="type">${esc(tipologias.join(' · '))}</div>` : ''}
+    <ul>${garantias.map(g => `<li>${esc(g)}</li>`).join('')}</ul>
   </section>`).join('')}
 </div>
 ${ci === covChunks.length - 1 ? `<div class="note">Las coberturas mostradas proceden del informe de referencia aportado. Condiciones sujetas a la póliza definitiva emitida por MMT Seguros.</div>` : ''}

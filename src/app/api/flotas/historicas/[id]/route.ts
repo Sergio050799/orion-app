@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { seg } from '@/lib/orionApi';
 
 export const runtime = 'nodejs';
 
@@ -10,7 +11,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   try {
     const { id } = await params;
     const body   = await req.json();
-    const res    = await fetch(`${BASE}/flotas-historicas/${id}`, {
+    const res    = await fetch(`${BASE}/flotas-historicas/${seg(id)}`, {
       method: 'PUT', headers: HEADERS, body: JSON.stringify(body),
     });
     const data = await res.json();
@@ -25,7 +26,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const res    = await fetch(`${BASE}/flotas-historicas/${id}`, {
+    const res    = await fetch(`${BASE}/flotas-historicas/${seg(id)}`, {
       method: 'DELETE', headers: HEADERS,
     });
     const data = await res.json();
