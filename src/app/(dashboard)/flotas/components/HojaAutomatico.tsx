@@ -114,6 +114,7 @@ function Step3({
     onComplete,
     onBack,
     polizaMap,
+    tipoPrevio,
     onDescargarRellena,
     onResubir,
     resubiendo,
@@ -123,6 +124,8 @@ function Step3({
     onComplete: (rows: Record<string, string>[]) => void;
     onBack: () => void;
     polizaMap?: Record<string, string>;
+    /** Tipología que cada matrícula tiene ya en TRABAJO: lo que se asignó a mano aquí en una visita anterior. */
+    tipoPrevio?: Record<string, string>;
     /** Descarga la plantilla con estas filas ya escritas (para corregirla fuera y volver a subirla). */
     onDescargarRellena: (filas: Record<string, string>[]) => Promise<void>;
     /** Sube una plantilla corregida: sustituye a la anterior en este mismo panel. */
@@ -139,26 +142,29 @@ function Step3({
 
     const discount = Math.max(0, Math.min(100, parseFloat(globalDiscount) || 0));
 
+    // Orden: lo elegido ahora en pantalla → lo que trae el vehículo → lo que ya tenía en TRABAJO.
+    // Sin lo último, un tipo asignado a mano en otra visita (p. ej. «Cabeza tractora») volvía vacío y acababa en «Turismo».
     const effectiveTipo = (v: ProcessedVehicle) =>
-        tipoOverrides[v.matricula] || v.tipo_vehiculo || '';
+        tipoOverrides[v.matricula] || v.tipo_vehiculo || tipoPrevio?.[v.matricula] || '';
 
     // Group by tipo + cobertura from Excel (no default — respect what the Excel has)
     const groups = useMemo(() => {
         const result: Record<string, { tipo: string; cob: string; vehList: ProcessedVehicle[] }> = {};
         for (const v of vehicles) {
-            const t = tipoOverrides[v.matricula] || v.tipo_vehiculo || '';
+            const t = tipoOverrides[v.matricula] || v.tipo_vehiculo || tipoPrevio?.[v.matricula] || '';
             const c = v.coberturas_solicitadas || '';
             const key = `${t}||${c}`;
             if (!result[key]) result[key] = { tipo: t, cob: c, vehList: [] };
             result[key].vehList.push(v);
         }
         return result;
-    }, [vehicles, tipoOverrides]);
+    }, [vehicles, tipoOverrides, tipoPrevio]);
 
     const cleanPoliza = (p: string) => p.replace(/[\s\-\.\/]/g, '');
 
-    /** Vehículos procesados → filas (las mismas que van a TRABAJO). `descuento` en %. */
-    const aFilas = (descuento: number): Record<string, string>[] => {
+    /** Vehículos procesados → filas (las mismas que van a TRABAJO). `descuento` en %.
+     *  `tipoSiFalta`: al aplicar a TRABAJO, «Turismo»; en la plantilla rellena, vacío (que se vea que falta). */
+    const aFilas = (descuento: number, tipoSiFalta = 'Turismo'): Record<string, string>[] => {
         const rows: Record<string, string>[] = vehicles.map(v => {
             const prima = parseFloat(v.prima_referencia || '0') || 0;
             const finalPrima = prima * (1 - descuento / 100);
@@ -167,7 +173,7 @@ function Step3({
                 matricula: v.matricula,
                 marca: v.marca,
                 modelo: v.modelo,
-                tipo_vehiculo: effectiveTipo(v) || 'Turismo',
+                tipo_vehiculo: effectiveTipo(v) || tipoSiFalta,
                 kw: v.kw > 0 ? String(v.kw) : '',
                 cv: v.cv > 0 ? String(v.cv) : '',
                 cif_nif: v.cif_nif,
@@ -221,7 +227,7 @@ function Step3({
         setTipoOverrides(prev => {
             const next = { ...prev };
             vehicles.forEach(v => {
-                const cur = tipoOverrides[v.matricula] || v.tipo_vehiculo || '';
+                const cur = effectiveTipo(v);
                 if (bulkFrom === '' ? !cur : cur === bulkFrom) {
                     next[v.matricula] = bulkTo;
                 }
@@ -344,7 +350,7 @@ function Step3({
             <div className="s3act">
                 <button className="btn ghost" onClick={onBack}>Volver</button>
                 <button className="btn ghost" disabled={descargando} title="La plantilla con estos vehículos y lo que ha completado ORION, para corregirla en Excel"
-                    onClick={async () => { setDescargando(true); try { await onDescargarRellena(aFilas(0)); } finally { setDescargando(false); } }}>
+                    onClick={async () => { setDescargando(true); try { await onDescargarRellena(aFilas(0, '')); } finally { setDescargando(false); } }}>
                     {descargando ? 'Generando…' : 'Descargar plantilla rellena'}
                 </button>
                 <button className="btn ghost" disabled={resubiendo} title="Sustituye a la plantilla anterior: los vehículos que ya no vengan se quitan"
@@ -446,6 +452,16 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
     const [processedVehicles, setProcessedVehicles] = useState<ProcessedVehicle[]>(savedVehicles ?? []);
 
     const NO_LUNAS = new Set(['semirremolque', 'industrial no matriculado']);
+
+    const tipoPrevio = useMemo<Record<string, string>>(() => {
+        const m: Record<string, string> = {};
+        for (const r of carpetaActiva?.trabajo ?? []) {
+            const mat = String(r['matricula'] ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+            const tipo = String(r['tipo_vehiculo'] ?? '').trim();
+            if (mat && tipo) m[mat] = tipo;
+        }
+        return m;
+    }, [carpetaActiva?.trabajo]);
 
     const polizaMap = useMemo<Record<string, string>>(() => {
         const map: Record<string, string> = {};
@@ -884,6 +900,7 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
                         onComplete={onComplete}
                         onBack={() => setPhase('input')}
                         polizaMap={polizaMap}
+                        tipoPrevio={tipoPrevio}
                         onDescargarRellena={descargarRellena}
                         onResubir={resubir}
                         resubiendo={resubiendo}
