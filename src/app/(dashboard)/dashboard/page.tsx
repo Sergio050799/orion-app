@@ -134,8 +134,12 @@ function fechaContratacion(c: FlotaCarpeta): string {
 }
 
 /** Serie de 12 meses (mes en curso incluido) y del mismo periodo un año antes, calculada con las flotas reales. */
-function buildSeries(cs: FlotaCarpeta[]): Series {
-  const hoy = new Date();
+function buildSeries(cs: FlotaCarpeta[], hoy: Date | null): Series {
+  // Sin fecha (servidor y primer pintado) la serie va vacía: los meses dependen del día en que se abre, no del día en que se compiló.
+  if (!hoy) {
+    const nada = (): SerieMes => ({ prev: Array.from({ length: 12 }, () => 0), now: Array.from({ length: 12 }, () => 0) });
+    return { labels: Array.from({ length: 12 }, () => ''), data: { flotas: nada(), vehiculos: nada(), primas: nada() }, contratada: nada() };
+  }
   const base = hoy.getFullYear() * 12 + hoy.getMonth();
   const zero = () => Array.from({ length: 24 }, () => 0);
   const acc: Record<MetricKey, number[]> = { flotas: zero(), vehiculos: zero(), primas: zero() };
@@ -715,7 +719,7 @@ export default function DashboardPage() {
     [carpetas, scope],
   );
 
-  const series = useMemo(() => buildSeries(scopedCarpetas), [scopedCarpetas]);
+  const series = useMemo(() => buildSeries(scopedCarpetas, ahora), [scopedCarpetas, ahora]);
 
   const flotasEstadoCounts = useMemo(() => {
     const counts: Record<string, number> = {};

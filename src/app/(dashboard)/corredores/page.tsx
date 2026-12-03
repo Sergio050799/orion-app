@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { FechaHoy } from '@/components/FechaHoy';
 import { createPortal } from 'react-dom';
 import {
   listarCorredores, crearCorredor, guardarCorredor, eliminarCorredor,
@@ -754,8 +755,6 @@ export default function CorredoresPage() {
 
   // ─── Render ──────────────────────────────────────────────────────────────────
 
-  const today = new Intl.DateTimeFormat('es-ES', { dateStyle: 'full' }).format(new Date());
-  const todayStr = today.charAt(0).toUpperCase() + today.slice(1);
 
   return (
     <>
@@ -766,7 +765,7 @@ export default function CorredoresPage() {
         <section className="intro" style={{ marginTop: 0, paddingTop: 0 }}>
           <div>
             <h1>Corredores</h1>
-            <p>Alta, edición y asignación de flotas · {todayStr}</p>
+            <p>Alta, edición y asignación de flotas · <FechaHoy mayuscula /></p>
           </div>
           <div className="actions">
             <button className="btn" onClick={() => openDrawer({ mode: 'form', brokerId: null })}>Nuevo corredor</button>
@@ -973,7 +972,7 @@ export default function CorredoresPage() {
         {/* Footer */}
         <div className="footer">
           <span>ORION · Datos en tiempo real</span>
-          <span>Corredores · {new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium' }).format(new Date())}</span>
+          <span>Corredores · <FechaHoy formato="corta" /></span>
         </div>
       </div>
 

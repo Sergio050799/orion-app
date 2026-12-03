@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { FechaHoy } from '@/components/FechaHoy';
 import { resolvePlateFromSeed } from "@/core/_source_of_truth/plates/resolver";
 import SilverdatChip from '@/components/saas/SilverdatChip';
 import SilverdatModal from '@/components/saas/SilverdatModal';
@@ -579,7 +580,6 @@ export default function VehiculosPage() {
     const sdDone = cards.filter(c => c.sdStatus === 'ok').length;
     const sdFailed = cards.filter(c => c.sdStatus === 'error').length;
     const sdPending = cards.filter(c => c.sdStatus === 'loading' || c.sdStatus === 'idle' && globalLoading).length;
-    const today = new Intl.DateTimeFormat('es-ES', { dateStyle: 'full' }).format(new Date());
     const canRun = !!input.trim() && !globalLoading;
 
     const tabs = (
@@ -598,7 +598,7 @@ export default function VehiculosPage() {
             <section className="intro">
                 <div>
                     <h1>Vehículos</h1>
-                    <p>Identificación de vehículos · {today.charAt(0).toUpperCase() + today.slice(1)}</p>
+                    <p>Identificación de vehículos · <FechaHoy mayuscula /></p>
                 </div>
                 <div className="actions">
                     <SilverdatChip onSessionChange={ok => setSdSession(ok ? 'ok' : 'none')} />

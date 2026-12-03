@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { FechaHoy } from '@/components/FechaHoy';
 import {
   listarCarpetas, crearCarpeta, guardarCarpeta, eliminarCarpeta, generarPlantillaExcel,
   listarCorredores, crearCorredor, cambiarEstado,
@@ -622,7 +623,7 @@ export default function CarpetaScreen({ onSelect }: Props) {
       <section className="intro">
         <div>
           <h1>Estudio de flotas</h1>
-          <p>{new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
+          <p><FechaHoy /></p>
         </div>
         <div className="actions">
           <button onClick={() => setDrawerMode('nueva')} className="btn">Nueva carpeta</button>
