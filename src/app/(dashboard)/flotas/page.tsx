@@ -1207,7 +1207,7 @@ export default function FlotasPage() {
                           initialVerificacionRegistro={carpetaActiva?.verificacionRegistro}
                           carpetaInfo={carpetaActiva ? { id: carpetaActiva.id, nombre: carpetaActiva.nombre, corredor_id: carpetaActiva.corredor_id } : undefined}
                           // Silverdat o plantilla nueva desde PRE-EMISIÓN: los datos del vehículo se escriben en TRABAJO y se guardan
-                          onDatosVehiculos={(parches) => {
+                          onDatosVehiculos={(parches, silencioso) => {
                             const cur = carpetaActivaRef.current;
                             if (!cur) return;
                             const base = trabajoRowsRef.current.length > 0 ? trabajoRowsRef.current : (cur.trabajo ?? []);
@@ -1223,7 +1223,7 @@ export default function FlotasPage() {
                             setTrabajoRows(nuevo);
                             trabajoRef.current?.setData(nuevo);
                             patchCarpeta({ trabajo: nuevo });
-                            toast(`Datos actualizados en ${cambios} vehículo${cambios === 1 ? '' : 's'}.`, 'success');
+                            if (!silencioso) toast(`Datos actualizados en ${cambios} vehículo${cambios === 1 ? '' : 's'}.`, 'success');
                           }}
                           // Fix 19/11: propagar plazas/kw/combustible/tara del catálogo seleccionado a trabajoRows.
                           // SOBREESCRIBE lo que haya en la plantilla original cuando hay catálogo asignado —

@@ -246,7 +246,7 @@ interface Props {
   initialVerificacionRegistro?: Record<string, { por: string; fecha: string }>;
   onVerificacionChange?: (info: Record<string, InfoVerificacion>, ok: Record<string, string>, registro: Record<string, { por: string; fecha: string }>) => void;
   /** datos de vehículo actualizados desde PRE-EMISIÓN (Silverdat o plantilla nueva): matrícula normalizada → campos a cambiar en TRABAJO */
-  onDatosVehiculos?: (parches: Record<string, Record<string, string>>) => void;
+  onDatosVehiculos?: (parches: Record<string, Record<string, string>>, silencioso?: boolean) => void;
   /** flota abierta: queda anotada en el historial de consultas de Silverdat */
   carpetaInfo?: { id: string; nombre: string; corredor_id?: string };
 }
@@ -462,6 +462,8 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
   const [rebuscar, setRebuscar]         = useState(0);
   // Vehículos a los que el usuario quitó la versión a mano: se vuelven a buscar, pero ya no se asigna sola
   const noAutoRef                       = useRef<Set<string>>(new Set());
+  // ID que tenía un vehículo cuando se le cambió el año: tras buscar de nuevo solo se conserva si sigue siendo la mejor para ese año
+  const idPrevioRef                     = useRef<Map<string, string>>(new Map());
 
   const [modalData, setModalData] = useState<{
     sourceIdx: number;
@@ -636,7 +638,11 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
         if (ctrl.signal.aborted) return;
         const r0 = json.resultados?.[0] as { auto: string | null; candidatos: CandidatoCatalogo[] } | undefined;
         const cands = r0?.candidatos ?? [];
-        const elegida = r0?.auto && !noAutoRef.current.has(v.matricula) ? cands.find(c => c.id_veh === r0.auto) : undefined;
+        const previo = idPrevioRef.current.get(v.matricula);
+        idPrevioRef.current.delete(v.matricula);
+        const elegida = r0?.auto && !noAutoRef.current.has(v.matricula) ? cands.find(c => c.id_veh === r0.auto)
+          // cambio de año: la ID que tenía se conserva solo si sigue siendo la primera para el año nuevo
+          : previo && cands[0]?.id_veh === previo ? cands[0] : undefined;
         if (elegida) {
           // Una sola versión cumple marca, modelo, año y plazas (o es claramente la mejor): se asigna sola
           setVehicles(prev => { const n = [...prev]; n[i] = { ...n[i], candidatos: cands, searching: false, aproximada: false }; return n; });
@@ -840,8 +846,9 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
   }, [vehicles.length, ventanasListas, rebuscar]);
 
   // ── Al cambiar el año, volver a buscar la ID sola (antes había que pulsar Enter) ──
-  // Espera 600 ms tras la última tecla. Si la versión asignada ya cubre el año nuevo se conserva;
-  // si no lo cubre, se quita y se busca la que sí (regla «ID = AÑO»).
+  // Espera 600 ms tras la última tecla. EL AÑO MANDA: con el año nuevo se sale a buscar las versiones de ese año.
+  // La ID que tenía solo se conserva si vuelve a salir la primera para ese año; si no, se quita y se ofrecen las
+  // del año nuevo. Los remolques (entradas genéricas por peso) solo se rebuscan si su ID no cubre el año.
   const handleSearchRef = useRef(handleSearch);
   handleSearchRef.current = handleSearch;
   const vehiclesRef = useRef(vehicles);
@@ -861,10 +868,11 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
       const v = vehiclesRef.current[i];
       if (!v || v.searching) return;
       if (v.seleccionado) {
-        if (cubreAnio(v.seleccionado, anioVehiculo(v), ventanasRef.current) !== false) return;
+        if (esRemolque(v) && cubreAnio(v.seleccionado, anioVehiculo(v), ventanasRef.current) !== false) return;
+        idPrevioRef.current.set(v.matricula, v.seleccionado.id_veh);
         setVehicles(prev => {
           const n = [...prev];
-          if (n[i]) n[i] = { ...n[i], seleccionado: null, aproximada: false, status: 'pendiente' };
+          if (n[i]) n[i] = { ...n[i], seleccionado: null, aproximada: false, status: 'pendiente', candidatos: [] };
           return n;
         });
         pendingNotifyRef.current = true;
@@ -1195,6 +1203,43 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
   // ── Actualizar datos de los vehículos desde PRE-EMISIÓN: Silverdat o plantilla nueva ──
   const trabajoRowsRef = useRef(trabajoRows);
   trabajoRowsRef.current = trabajoRows;
+  const onDatosRef = useRef(onDatosVehiculos);
+  onDatosRef.current = onDatosVehiculos;
+
+  // Lo que se escribe a mano (año, marca, modelo) se guarda en TRABAJO: antes solo vivía en esta pantalla y se
+  // perdía al recargar. Se espera a que se deje de teclear y se manda solo lo que ha cambiado.
+  const editadosRef = useRef<Map<string, Set<'marca' | 'modelo' | 'anyo'>>>(new Map());
+  const editadosTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const guardarEditados = useCallback(() => {
+    if (editadosTimerRef.current) { clearTimeout(editadosTimerRef.current); editadosTimerRef.current = null; }
+    if (editadosRef.current.size === 0) return;
+    const parches: Record<string, Record<string, string>> = {};
+    editadosRef.current.forEach((campos, mat) => {
+      const v = vehiclesRef.current.find(x => matriculaNorm(x.matricula) === mat);
+      const antes = trabajoRowsRef.current.find(x => matriculaNorm(x['matricula']) === mat);
+      if (!v || !antes) return;
+      const nuevo: Record<string, string> = {};
+      if (campos.has('marca')) nuevo.marca = v.marca;
+      if (campos.has('modelo')) nuevo.modelo = v.modelo;
+      if (campos.has('anyo')) { nuevo.anyo_fabricacion = v.anyo_fabricacion; nuevo.anyo_fab_fuente = v.anyo_fab_fuente; if (!v.fecha_matriculacion) nuevo.anyo_matricula = v.anyo_matricula; }
+      const p: Record<string, string> = {};
+      for (const k of Object.keys(nuevo)) if (String(nuevo[k] ?? '') !== String(antes[k] ?? '')) p[k] = String(nuevo[k] ?? '');
+      if (Object.keys(p).length > 0) parches[mat] = p;
+    });
+    editadosRef.current.clear();
+    if (Object.keys(parches).length > 0) onDatosRef.current?.(parches, true);
+  }, []);
+  const anotarEdicion = useCallback((matricula: string, campo: 'marca' | 'modelo' | 'anyo') => {
+    const mat = matriculaNorm(matricula);
+    if (!mat) return;
+    const c = editadosRef.current.get(mat) ?? new Set();
+    c.add(campo);
+    editadosRef.current.set(mat, c);
+    if (editadosTimerRef.current) clearTimeout(editadosTimerRef.current);
+    editadosTimerRef.current = setTimeout(guardarEditados, 900);
+  }, [guardarEditados]);
+  // Al salir de la pantalla no se pierde lo último que se tecleó
+  useEffect(() => () => { guardarEditados(); }, [guardarEditados]);
   const [sdTrabajando, setSdTrabajando] = useState('');            // texto de progreso ('' = parado)
   const [avisoDatos, setAvisoDatos]     = useState<string[] | null>(null);
   const [sdLogin, setSdLogin]           = useState(false);
@@ -1224,17 +1269,32 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
       for (const k of ['sd_mantener', 'sd_plantilla']) if (antes[k] !== undefined && fila[k] === undefined) p[k] = '';
       if (Object.keys(p).length > 0) parches[mat] = p;
     });
-    // Los que no tienen ID se vuelven a buscar con los datos nuevos; los que ya la tienen la conservan
-    const aBuscar = vehiclesRef.current.map((v, i) => ({ v, i }))
-      .filter(({ v }) => filas.has(matriculaNorm(v.matricula)) && !v.seleccionado && !v.searching).map(x => x.i);
+    // EL AÑO MANDA, venga de donde venga (a mano, plantilla o Silverdat): con los datos nuevos se vuelve a buscar
+    //  · los que no tienen ID
+    //  · los que cambian de año: se sale a buscar las versiones de ese año. Su ID solo se conserva si vuelve a
+    //    salir la primera; si no, se quita y se ofrecen las del año nuevo. (Remolques: solo si su ID no lo cubre.)
+    const quitarId = new Set<string>();
+    const aBuscar: number[] = [];
+    vehiclesRef.current.forEach((v, i) => {
+      const fila = filas.get(matriculaNorm(v.matricula));
+      if (!fila || v.searching) return;
+      if (!v.seleccionado) { aBuscar.push(i); return; }
+      const anioNuevo = anioVehiculo({ ...v, ...datosDeFila(fila), matricula: v.matricula });
+      if (anioNuevo !== anioVehiculo(v) && (!esRemolque(v) || cubreAnio(v.seleccionado, anioNuevo, ventanasRef.current) === false)) {
+        idPrevioRef.current.set(v.matricula, v.seleccionado.id_veh);
+        quitarId.add(v.matricula); aBuscar.push(i);
+      }
+    });
     setVehicles(prev => prev.map(v => {
       const fila = filas.get(matriculaNorm(v.matricula));
       if (!fila) return v;
       // la matrícula se deja como estaba y las plazas escritas a mano en esta pantalla se respetan
-      return { ...v, ...datosDeFila(fila), matricula: v.matricula, plazas_manual: v.plazas_manual };
+      const n = { ...v, ...datosDeFila(fila), matricula: v.matricula, plazas_manual: v.plazas_manual };
+      return quitarId.has(v.matricula) ? { ...n, seleccionado: null, aproximada: false, status: 'pendiente' as EmisionStatus, candidatos: [] } : n;
     }));
     pendingNotifyRef.current = true;
     if (Object.keys(parches).length > 0) onDatosVehiculos?.(parches);
+    quitarId.forEach(m => noAutoRef.current.delete(m));
     setTimeout(() => { aBuscar.forEach(i => { searchedMatsRef.current.add(vehiclesRef.current[i]?.matricula ?? ''); handleSearchRef.current(i); }); }, 80);
   }, [onDatosVehiculos]);
 
@@ -1613,10 +1673,10 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
                           <td>
                             <div className="mm">
                               <input value={v.marca} aria-label={`Marca de ${v.matricula}`} title="Edita y pulsa Enter para volver a buscar"
-                                onChange={e => setV(origIdx, { marca: e.target.value })}
+                                onChange={e => { setV(origIdx, { marca: e.target.value }); anotarEdicion(v.matricula, 'marca'); }}
                                 onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleSearch(origIdx); } }} />
                               <input value={v.modelo} placeholder="—" aria-label={`Modelo de ${v.matricula}`} title="Edita y pulsa Enter para volver a buscar"
-                                onChange={e => setV(origIdx, { modelo: e.target.value })}
+                                onChange={e => { setV(origIdx, { modelo: e.target.value }); anotarEdicion(v.matricula, 'modelo'); }}
                                 onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleSearch(origIdx); } }} />
                             </div>
                           </td>
@@ -1629,6 +1689,7 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
                                 const val = e.target.value.trim();
                                 // se escribe el de fabricación; el de matriculación solo se toca si no hay fecha real de Silverdat
                                 setV(origIdx, { anyo_fabricacion: val, anyo_fab_fuente: val ? 'manual' : '', ...(v.fecha_matriculacion ? {} : { anyo_matricula: val }) });
+                                anotarEdicion(v.matricula, 'anyo');
                                 buscarPorAnio(origIdx, val);
                               }}
                               onKeyDown={e => {
