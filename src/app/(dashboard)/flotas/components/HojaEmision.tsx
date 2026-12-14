@@ -300,8 +300,8 @@ export default function HojaEmision({
     }
     return [...m.entries()].sort((a, b) => b[1].length - a[1].length);
   }, [res.filas]);
-  // Filas cuyo año no entra en el rango de su ID y que por eso bloquean el fichero
-  const conflictosAnio = res.filas.filter(f => f.conflictoAnio && f.errores.some(e => e.startsWith('Año de fabricación')));
+  // Filas cuyo año no entra en el rango conocido de su ID: se avisan, no bloquean el fichero
+  const conflictosAnio = res.filas.filter(f => f.conflictoAnio);
   // Total de la flota: la prima buscada (el precio objetivo original), aunque se envíe un precio corregido
   const totalPrima = res.filas.reduce((a, f) => a + (f.precioBase ?? (parseFloat(f.valores.PRECIO_OBJETIVO ?? '') || 0)), 0);
   const nAjustados = res.filas.filter(f => f.precioAjustado).length;
@@ -398,8 +398,8 @@ export default function HojaEmision({
           <>
             <p className="dg-h3 sp">Años fuera del rango de su ID</p>
             <p className="dg-sub">
-              El sistema de emisión rechazaría estas filas. No se puede descargar el Excel hasta corregir el año
-              o asignar otra ID en PRE-EMISIÓN.
+              Aviso: el sistema de emisión puede rechazar estas filas. El Excel se genera igualmente con la ID y el
+              año elegidos en PRE-EMISIÓN.
             </p>
             <div className="xwrap" style={{ maxHeight: 'none' }}>
               <table className="xg">

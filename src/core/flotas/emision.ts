@@ -207,23 +207,22 @@ export function prepararEmision(e: EntradaEmision): ResultadoEmision {
         let mat = ver?.anioMat ? String(ver.anioMat) : aAnio(r['anyo_matricula'] ?? '');
         if (!mat && ver?.anio) { mat = String(ver.anio); avisos.push('Año de matriculación estimado por la matrícula: compruébalo.'); }
         if (fab) v.ANHO_FABRICACION = fab;
-        else if (idVeh) errores.push('Sin año de fabricación: el sistema lo exige y debe coincidir con el rango de la versión.');
+        else if (idVeh) avisos.push('Sin año de fabricación: el sistema lo exige y debe coincidir con el rango de la versión.');
         else avisos.push('Sin año de fabricación.');
         if (mat) v.ANHO_MATRICULACION = mat; else avisos.push('Sin año de matriculación.');
 
-        // La identificación debe estar verificada: sin PRE-EMISIÓN revisada no se emite
+        // EMISIÓN LIBRE (orden del jefe, 14/12/2026): la ID y los años elegidos en PRE-EMISIÓN se emiten tal cual.
+        // Las comprobaciones de identificación, año y plazas AVISAN pero no impiden generar el fichero.
         if (idVeh) {
-            if (!ver) errores.push('Identificación sin verificar: abre PRE-EMISIÓN para comprobarla.');
+            if (!ver) avisos.push('Identificación sin verificar: abre PRE-EMISIÓN para comprobarla.');
             else if (ver.bloquea.length > 0 && !ver.confirmada) {
-                errores.push(`Identificación por revisar en PRE-EMISIÓN: ${ver.bloquea[0]}${ver.bloquea.length > 1 ? ` (+${ver.bloquea.length - 1} más)` : ''}`);
+                avisos.push(`Identificación por revisar en PRE-EMISIÓN: ${ver.bloquea[0]}${ver.bloquea.length > 1 ? ` (+${ver.bloquea.length - 1} más)` : ''}`);
             }
             if (ver) for (const a of ver.avisos) avisos.push(`Identificación: ${a}`);
         }
-        // Año frente al rango de la ID (regla «ID = AÑO»): si el año de fabricación queda fuera del rango
-        // que admite la versión asignada, el sistema de emisión rechaza la fila. No se genera el fichero
-        // hasta corregir el año o cambiar de ID. Manda el rango que haya indicado el propio sistema; si
-        // no se conoce, el del catálogo. Única salvedad: remolques con rango de catálogo dados por buenos
-        // en PRE-EMISIÓN (se asignan a entradas genéricas por peso).
+        // Año frente al rango de la ID: si el año de fabricación queda fuera del rango que conocemos de la
+        // versión asignada, el sistema de emisión puede rechazar la fila. Se avisa (y se lista en pantalla),
+        // pero el fichero se genera. Manda el rango que haya indicado el propio sistema; si no, el del catálogo.
         let conflictoAnio: FilaEmision['conflictoAnio'];
         const w = ver?.ventana;
         const fabN = fab ? parseInt(fab, 10) : NaN;
@@ -232,8 +231,7 @@ export function prepararEmision(e: EntradaEmision): ResultadoEmision {
             conflictoAnio = { anio: fabN, min: w.min, max: w.max, origen: w.origen, id: idVeh };
             const rango = w.min != null && w.max != null ? `[${w.min}, ${w.max}]` : w.min != null ? `desde ${w.min}` : `hasta ${w.max}`;
             const msg = `Año de fabricación ${fabN} fuera del rango ${rango} que admite la ID ${idVeh} (${w.origen === 'sistema' ? 'según el sistema de emisión' : 'según el catálogo'}).`;
-            if (w.origen === 'catalogo' && tipo === 'remolque' && ver?.confirmada) avisos.push(msg);
-            else errores.unshift(`${msg} Corrige el año o cambia de ID en PRE-EMISIÓN.`);
+            avisos.unshift(`${msg} El sistema puede rechazarla.`);
         }
 
         // Plazas: fuente única = catálogo (vía PreEmisión) o trabajo[].plazas original.
@@ -248,14 +246,14 @@ export function prepararEmision(e: EntradaEmision): ResultadoEmision {
             : String(r['plazas'] ?? '').trim();   // puede llegar como número (dato de Silverdat)
         if (plazas !== '') {
             v.NUM_PLAZAS = plazas;
-            // El sistema valida las plazas contra el rango de la ID («[0,0] Remolque incorrecta»): si quedan fuera, no se emite.
+            // El sistema valida las plazas contra el rango de la ID («[0,0] Remolque incorrecta»): si quedan fuera, se avisa.
             const pz = pzId, nPz = parseInt(plazas, 10);
             if (idVeh && pz && Number.isFinite(nPz) && (nPz < Math.min(pz.min, pz.max) || nPz > Math.max(pz.min, pz.max))) {
-                errores.push(`Plazas ${nPz} fuera de las que admite la ID ${idVeh} (${pz.min === pz.max ? pz.max : `${Math.min(pz.min, pz.max)} a ${Math.max(pz.min, pz.max)}`}). Corrige las plazas o cambia de ID en PRE-EMISIÓN.`);
+                avisos.push(`Plazas ${nPz} fuera de las que admite la ID ${idVeh} (${pz.min === pz.max ? pz.max : `${Math.min(pz.min, pz.max)} a ${Math.max(pz.min, pz.max)}`}). El sistema puede rechazarla.`);
             }
         } else if (idVeh) {
             // Con ID asignada las plazas llegan solas; si falta el dato es que PRE-EMISIÓN aún no ha cargado esa ID.
-            errores.push('Sin número de plazas: abre PRE-EMISIÓN para que se carguen de la ID asignada.');
+            avisos.push('Sin número de plazas: abre PRE-EMISIÓN para que se carguen de la ID asignada.');
         }
 
         // Uso y ámbito: el del estudio manda; si no lo trae, el valor común

@@ -462,6 +462,8 @@ export function aEmision(tipo: TipoKey, cfg: ConfigCobertura): Partial<Record<Co
         const o = c.opciones?.find(x => x.value === (cfg.opciones[c.id] ?? c.defecto));
         if (o?.id) out[c.col] = o.id;
     }
+    // Remolques y semirremolques no llevan lunas: la plantilla se rellena sola con LUNAS = NO (antes iba vacía).
+    if (tipo === 'remolque') out.LUNAS = 'NO';
     return out;
 }
 
