@@ -2,6 +2,10 @@
  * Script para generar la plantilla DOCX de factura con placeholders.
  * Un DOCX es un ZIP con XML — construimos el XML a mano.
  *
+ * Diseño V2 (elegido por el jefe el 14/12/2026): calco del recibo que se hacía a mano, con todos los valores
+ * en una sola columna. Las medidas son las mismas que usa el PDF (src/core/flotas/reciboPdf.ts → MEDIDAS_RECIBO).
+ * Los textos largos bajan de línea dentro de la columna de valores (sangría francesa), no se salen de la hoja.
+ *
  * Ejecutar: node scripts/generate-factura-template.mjs
  */
 import PizZip from 'pizzip';
@@ -13,14 +17,23 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
 
 // Leer logo y convertir a base64
-const logoPath = join(rootDir, 'public', 'mmt_logo.jpeg');
+const logoPath = join(rootDir, 'public', 'templates', 'factura_logo.jpeg');
 const logoBytes = readFileSync(logoPath);
 const logoBase64 = logoBytes.toString('base64');
 
 // Dimensiones logo en EMU (1 inch = 914400 EMU)
-// ~85pt wide × 41pt tall → 85/72*914400 = 1079500 × 41/72*914400 = 520700
-const logoWidthEMU = 1079500;
-const logoHeightEMU = 520700;
+// 84,9 × 41,25 pt, como en el recibo original (1 pt = 12700 EMU)
+const logoWidthEMU = Math.round(84.9 * 12700);
+const logoHeightEMU = Math.round(41.25 * 12700);
+
+// Medidas en twips (1 pt = 20 twips), contadas desde el margen izquierdo (85,05 pt)
+const tw = pt => Math.round(pt * 20);
+const MARGEN = 85.05;
+const COL_VALOR = tw(226.7 - MARGEN);      // columna de los valores
+const COL_IMPORTE = tw(319 - MARGEN);      // los importes acaban aquí (tabulación derecha)
+const COL_ASTERISCO = tw(333 - MARGEN);    // «(*)» de cada importe
+const COL_NOTA = tw(120.5 - MARGEN);       // texto de la nota del pie
+const TRAS_FILA = tw(9.07);                // separación entre filas: 22,5 pt de una a la siguiente
 
 // Colores
 const azulMMT = '4472C4';
@@ -83,8 +96,9 @@ function p(runs, pProps = '') {
 // Helper: run with text
 function r(text, rProps = '') {
   const rPr = rProps ? `<w:rPr>${rProps}</w:rPr>` : '';
-  const preserveSpace = text.includes(' ') ? ' xml:space="preserve"' : '';
-  return `<w:r>${rPr}<w:t${preserveSpace}>${escXml(text)}</w:t></w:r>`;
+  // Las tabulaciones van como <w:tab/> (un carácter de tabulación dentro de <w:t> no es fiable en todos los lectores)
+  const trozos = text.split('\t').map(t => (t ? `<w:t xml:space="preserve">${escXml(t)}</w:t>` : ''));
+  return `<w:r>${rPr}${trozos.join('<w:tab/>')}</w:r>`;
 }
 
 function escXml(s) {
@@ -143,55 +157,50 @@ const logoRun = `<w:r>
 
 // ─── Build document body ──────────────────────────────────────────────────────
 
+// Párrafo «etiqueta ⇥ valor»: tabulación en la columna de valores y sangría francesa para que un valor largo
+// continúe debajo, dentro de su columna.
+const filaProps = (antes = 0) => `<w:tabs><w:tab w:val="left" w:pos="${COL_VALOR}"/></w:tabs>`
+  + `<w:spacing w:before="${antes}" w:after="${TRAS_FILA}"/><w:ind w:left="${COL_VALOR}" w:hanging="${COL_VALOR}"/>`;
+const fila = (etiqueta, valor, antes = 0) => p(r(`${etiqueta}\t${valor}`), filaProps(antes));
+// Párrafo de importe: importe alineado a la derecha en su columna y «(*)» detrás
+const importeProps = `<w:tabs><w:tab w:val="right" w:pos="${COL_IMPORTE}"/><w:tab w:val="left" w:pos="${COL_ASTERISCO}"/></w:tabs>`
+  + `<w:spacing w:before="0" w:after="${TRAS_FILA}"/>`;
+const importe = (etiqueta, valor) => p(r(`${etiqueta}\t${valor}\t(*)`), importeProps);
+const BLOQUE = tw(54);   // dos filas en blanco entre bloques (Word no suma este espacio al de la fila anterior: se queda con el mayor)
+
 const body = [
   // Logo
-  p(logoRun),
-  spacer,
-  // Cabecera MMT — azul, bold
-  p(r('MUTUA MMT SEGUROS, S.M DE SEGUROS A PRIMA FIJA', `${bold}${color(azulMMT)}${sz(12)}`)),
-  p(r(' C/Trafalgar,11. 28010 Madrid. CIF: G28010817', `${color(azulMMT)}${sz(9)}`)),
-  // Línea separadora
-  p('', hrBorder),
-  spacer,
-  // Nº Recibo — derecha, azul oscuro, bold+italic+underline, 14pt
+  p(logoRun, '<w:spacing w:before="0" w:after="0"/>'),
+  // Datos de MMT — azul claro, 10 pt
+  p(r('MUTUA MMT SEGUROS, S.M DE SEGUROS A PRIMA FIJA', `${color(azulMMT)}${sz(10)}`), `<w:spacing w:before="${tw(9.3)}" w:after="0"/>`),
+  p(r(' C/Trafalgar,11. 28010 Madrid. CIF: G28010817', `${color(azulMMT)}${sz(10)}`), '<w:spacing w:before="0" w:after="0"/>'),
+  // Nº Recibo — derecha, azul marino, negrita cursiva 14 pt; «Nº Recibo» subrayado
   p(
-    r('Nº Recibo: {numeroRecibo}', `${bold}${italic}${underline}${color(azulOscuro)}${sz(14)}`),
-    alignRight
+    r('Nº Recibo', `${bold}${italic}${underline}${color(azulOscuro)}${sz(14)}`)
+    + r(': {numeroRecibo}', `${bold}${italic}${color(azulOscuro)}${sz(14)}`),
+    `<w:spacing w:before="${tw(26.5)}" w:after="0"/>${alignRight}`
   ),
-  spacer,
-  // Título — bold+underline, 16pt
-  p(r('RECIBO DE COBRO DE PRIMAS:', `${bold}${underline}${color(negro)}${sz(16)}`)),
-  spacer,
-  // Datos corredor
-  p(r('Corredor:\t\t\t{corredor_nombre}')),
-  p(r('CIF:\t\t\t\t{corredor_cif}')),
-  p(r('Domicilio:\t\t\t{corredor_domicilio}')),
-  spacer,
-  // Flota
-  p(r('Flota:\t\t\t\t{flota_nombre}')),
-  spacer,
+  // Título — negrita subrayada, 16 pt
+  p(r('RECIBO DE COBRO DE PRIMAS:', `${bold}${underline}${color(negro)}${sz(16)}`),
+    `<w:spacing w:before="${tw(67.6)}" w:after="0"/><w:ind w:left="${tw(155.9 - MARGEN)}"/>`),
+  // Corredor y flota
+  fila('Corredor:', '{corredor_nombre}', tw(38.8)),
+  fila('CIF:', '{corredor_cif}'),
+  fila('Domicilio:', '{corredor_domicilio}'),
+  fila('Flota:', '{flota_nombre}'),
   // Tomador
-  p(r('Tomador del seguro:\t\t{tomador_nombre}')),
-  p(r('CIF:\t\t\t\t{tomador_cif}')),
-  spacer,
-  // Periodo y pago
-  p(r('Período cobertura pólizas:\t{periodo_desde} al {periodo_hasta}')),
-  p(r('Forma de pago:\t\t\t{forma_pago}')),
-  spacer,
-  // Descripción periodo — underline
-  p(r('{descripcion_periodo}', `${bold}${underline}`)),
-  spacer,
+  fila('Tomador del seguro:', '{tomador_nombre}', BLOQUE),
+  fila('CIF:', '{tomador_cif}'),
+  fila('Período cobertura pólizas:', '{periodo_desde} al {periodo_hasta}'),
+  fila('Forma de pago:', '{forma_pago}'),
+  // Periodo — subrayado
+  p(r('{descripcion_periodo}', `${underline}`), `<w:spacing w:before="${BLOQUE}" w:after="${TRAS_FILA}"/>`),
   // Importes
-  p(r('Importe Prima Neta:\t\t\t{prima_neta}\t(*)')),
-  p(r('Impuestos:\t\t\t\t{impuestos}\t(*)')),
-  // Línea separadora
-  p('', hrBorder),
-  // Total — bold
-  p(r('Importe prima total:\t\t\t{importe_total}\t(*)', `${bold}`)),
-  spacer,
-  spacer,
+  importe('Importe Prima Neta:', '{prima_neta}'),
+  importe('Impuestos:', '{impuestos}'),
+  importe('Importe prima total:', '{importe_total}'),
   // Nota
-  p(r('(*) Según documento anexo adjunto', sz(8))),
+  p(r('(*)\tSegún documento anexo adjunto'), `<w:tabs><w:tab w:val="left" w:pos="${COL_NOTA}"/></w:tabs><w:spacing w:before="${BLOQUE}" w:after="0"/>`),
 ].join('\n');
 
 const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -202,7 +211,7 @@ const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     ${body}
     <w:sectPr>
       <w:pgSz w:w="11906" w:h="16838"/>
-      <w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/>
+      <w:pgMar w:top="850" w:right="1701" w:bottom="1134" w:left="1701" w:header="0" w:footer="0" w:gutter="0"/>
     </w:sectPr>
   </w:body>
 </w:document>`;

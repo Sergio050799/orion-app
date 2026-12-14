@@ -234,10 +234,14 @@ export function numeroRecibo(corredor: string, fechaIso: string): string {
     return d ? `${pre}${String(d.d).padStart(2, '0')}${String(d.m).padStart(2, '0')}${d.y}` : pre;
 }
 
-/** Fecha del documento por defecto: la del informe en la emisión; el último día de la fracción en la regularización. */
-export function fechaDocumento(serie: Serie, fraccion: Fraccion, fechaInforme: string): string {
-    if (serie === 'RW') return fraccion.hasta;
-    return fechaInforme || fraccion.desde;
+/**
+ * Fecha del documento por defecto (la que va en el número y en el nombre de la carpeta): la FECHA DE CORTE,
+ * es decir, el último día del periodo que se factura, tanto en la emisión como en la regularización.
+ * No depende del día en que se genera: un periodo que vence el 31/12/2026 generado el 14/12 sale con 31122026.
+ * (Hasta el 14/12/2026 la emisión llevaba la fecha del informe de MMT.)
+ */
+export function fechaDocumento(_serie: Serie, fraccion: Fraccion, _fechaInforme?: string): string {
+    return fraccion.hasta;
 }
 
 // ─── Lectura del Excel ───────────────────────────────────────────────────────

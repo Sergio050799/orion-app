@@ -544,7 +544,7 @@ export default function FlotaFacturacion({ flota, corredor, usuario, onVolver, a
                   <div className="fld">
                     <label htmlFor="fa-fec">Fecha del recibo</label>
                     <input id="fa-fec" type="date" className="inp" disabled={!fraccion} value={fechaDocIso} onChange={e => setFechaManual(e.target.value)} />
-                    <div className="hint">{fechaManual !== null ? <button type="button" className="fa-link" onClick={() => setFechaManual(null)}>Volver a la propuesta</button> : tipo === 'RW' ? 'Último día del periodo.' : 'Fecha del informe.'}</div>
+                    <div className="hint">{fechaManual !== null ? <button type="button" className="fa-link" onClick={() => setFechaManual(null)}>Volver a la propuesta</button> : 'Fecha de corte: último día del periodo.'}</div>
                   </div>
                   <div className="fld">
                     <label>Número</label>

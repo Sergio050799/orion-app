@@ -1,0 +1,6 @@
+Fuentes del recibo de MMT (PDF)
+
+«Orion Recibo» es una versión reducida (solo los caracteres del castellano) de la fuente Carlito,
+de The Carlito Project Authors, con las mismas medidas que Calibri. Se distribuye con otro nombre
+porque «Carlito» es un nombre reservado para la fuente sin modificar.
+Licencia: SIL Open Font License 1.1 (ver OFL.txt). Original: https://github.com/googlefonts/carlito
