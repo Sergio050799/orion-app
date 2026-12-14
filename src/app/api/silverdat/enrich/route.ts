@@ -132,7 +132,9 @@ export async function POST(req: NextRequest) {
 
       const result = await queryByMatricula(cleaned);
 
-      if (result.ok && result.vehicle) {
+      // Consulta completa → a la caché (memoria + BD, 30 días): no se vuelve a pedir a Silverdat.
+      // Si el paso del bastidor falló por red/tiempo (parcial) no se guarda, para que el reintento traiga la ficha entera.
+      if (result.ok && result.vehicle && !result.parcial) {
         memCache.set(cleaned, { vehicle: result.vehicle, ts: Date.now() });
         saveToDB(cleaned, result.vehicle, ctx); // no-await: no bloquear
       }

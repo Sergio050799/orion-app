@@ -1205,6 +1205,26 @@ export default function FlotasPage() {
                           initialSeleccion={carpetaActiva?.catalogoSeleccion}
                           initialVerificacionOk={carpetaActiva?.verificacionOk}
                           initialVerificacionRegistro={carpetaActiva?.verificacionRegistro}
+                          carpetaInfo={carpetaActiva ? { id: carpetaActiva.id, nombre: carpetaActiva.nombre, corredor_id: carpetaActiva.corredor_id } : undefined}
+                          // Silverdat o plantilla nueva desde PRE-EMISIÓN: los datos del vehículo se escriben en TRABAJO y se guardan
+                          onDatosVehiculos={(parches) => {
+                            const cur = carpetaActivaRef.current;
+                            if (!cur) return;
+                            const base = trabajoRowsRef.current.length > 0 ? trabajoRowsRef.current : (cur.trabajo ?? []);
+                            let cambios = 0;
+                            const nuevo = base.map(r => {
+                              const p = parches[matriculaNorm(r['matricula'])];
+                              if (!p) return r;
+                              cambios++;
+                              return { ...r, ...p };
+                            });
+                            if (cambios === 0) return;
+                            trabajoRowsRef.current = nuevo;
+                            setTrabajoRows(nuevo);
+                            trabajoRef.current?.setData(nuevo);
+                            patchCarpeta({ trabajo: nuevo });
+                            toast(`Datos actualizados en ${cambios} vehículo${cambios === 1 ? '' : 's'}.`, 'success');
+                          }}
                           // Fix 19/11: propagar plazas/kw/combustible/tara del catálogo seleccionado a trabajoRows.
                           // SOBREESCRIBE lo que haya en la plantilla original cuando hay catálogo asignado —
                           // el dato oficial MMT prevalece sobre lo que puso el cliente. También actualiza

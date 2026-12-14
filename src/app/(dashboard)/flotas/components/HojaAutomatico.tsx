@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useMemo } from 'react';
+import { leerPlantillaFlota } from '@/core/flotas/leerPlantilla';
 import { generarPlantillaExcel } from '@/core/flotas/plantilla';
 import { normalizeTipoVehiculo, TIPO_VEHICULO_OPTS } from '@/core/flotas/normalizador';
 import type { FlotaHeader } from './types';
@@ -93,7 +94,7 @@ interface ProcessedVehicle {
 interface ProgressState {
     current: number;
     total: number;
-    log: { plate: string; ok: boolean; marca?: string; modelo?: string; fromCache?: boolean }[];
+    log: { plate: string; ok: boolean; marca?: string; modelo?: string; fromCache?: boolean; error?: string }[];
 }
 
 interface Props {
@@ -508,60 +509,22 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
         setParseError('');
         setUploadedRows(null);
         try {
-            const XLSX = await import('xlsx');
-            const buf = await file.arrayBuffer();
-            const wb = XLSX.read(buf, { type: 'array', cellDates: true });
-            const ws = wb.Sheets[wb.SheetNames[0]];
-
-            // Convierte celda a string: fechas → dd/mm/yyyy, resto → texto formateado de Excel
-            type XlsxCell = { t?: string; v?: unknown; w?: string };
-            const cellStr = (cell: XlsxCell | undefined): string => {
-                if (!cell) return '';
-                if (cell.t === 'd' && cell.v instanceof Date) {
-                    return cell.v.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
-                }
-                // Numeric cells: use raw value to avoid locale-formatted thousands separators
-                if (cell.t === 'n') return String(cell.v ?? '');
-                return (cell.w ?? String(cell.v ?? '')).trim();
-            };
-
-            // Data starts at row 6 (1-indexed), headers at row 5
-            const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
-            const headers: string[] = [];
-            for (let c = range.s.c; c <= range.e.c; c++) {
-                const cell = ws[XLSX.utils.encode_cell({ r: 4, c })] as XlsxCell | undefined;
-                const clave = cell ? String(cell.v).toLowerCase().trim().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') : `col_${c}`;
-                // La columna AÑO de la plantilla («a_o» al quitar la Ñ) es el año de fabricación del vehículo: va antes que el de Silverdat
-                headers.push(/^(a_o|ano|anyo)$/.test(clave) ? 'anyo_fabricacion' : clave);
-            }
-
-            const rows: Record<string, string>[] = [];
-            for (let r = 5; r <= range.e.r; r++) {
-                const row: Record<string, string> = {};
-                let hasData = false;
-                for (let c = range.s.c; c <= range.e.c; c++) {
-                    const cell = ws[XLSX.utils.encode_cell({ r, c })] as XlsxCell | undefined;
-                    const val = cellStr(cell);
-                    row[headers[c - range.s.c]] = val;
-                    if (val) hasData = true;
-                }
-                if (hasData) rows.push(row);
-            }
+            const { filas: rows, celda } = await leerPlantillaFlota(file);
 
             const withPlate = rows.filter(r => r['matricula']?.trim());
             if (withPlate.length === 0) throw new Error('No se encontraron matrículas en la plantilla');
 
-            const rawPer = cellStr(ws[XLSX.utils.encode_cell({ r: 2, c: 1 })] as XlsxCell).toLowerCase();
+            const rawPer = celda(2, 1).toLowerCase();
             const parsedPer = rawPer.includes('mensual') ? 'mensual' :
                               rawPer.includes('bimestral') ? 'bimestral' :
                               rawPer.includes('trimestral') ? 'trimestral' :
                               rawPer.includes('semestral') ? 'semestral' :
                               rawPer.includes('anual') ? 'anual' : undefined;
             const detectedHeader: Partial<FlotaHeader> = {
-                cif:      cellStr(ws[XLSX.utils.encode_cell({ r: 1, c: 1 })] as XlsxCell),
-                tomador:  cellStr(ws[XLSX.utils.encode_cell({ r: 1, c: 3 })] as XlsxCell),
-                actividad: cellStr(ws[XLSX.utils.encode_cell({ r: 1, c: 6 })] as XlsxCell),
-                efecto:   cellStr(ws[XLSX.utils.encode_cell({ r: 2, c: 3 })] as XlsxCell),
+                cif:      celda(1, 1),
+                tomador:  celda(1, 3),
+                actividad: celda(1, 6),
+                efecto:   celda(2, 3),
                 ...(parsedPer ? { periodicidad: parsedPer } : {}),
             };
             const labels = new Set(['cif:', 'tomador:', 'actividad:', 'periodicidad:', 'efecto:', 'estudio:']);
@@ -599,7 +562,7 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
     };
 
     // ── Silverdat query ────────────────────────────────────────────────────────
-    const querySilverdat = async (mat: string): Promise<{ vehicle?: SilverdatVehicle; noSession?: boolean; fromCache?: boolean }> => {
+    const querySilverdat = async (mat: string): Promise<{ vehicle?: SilverdatVehicle; noSession?: boolean; fromCache?: boolean; error?: string }> => {
         const ctrl = new AbortController();
         const poll = setInterval(() => { if (abortRef.current) ctrl.abort(); }, 200);
         try {
@@ -619,8 +582,8 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
             if (data.ok && data.results?.[0]?.ok && data.results[0].vehicle) {
                 return { vehicle: data.results[0].vehicle as SilverdatVehicle, fromCache: !!data.results[0].fromCache };
             }
-            return {};
-        } catch { return {}; }
+            return { error: data.results?.[0]?.error || data.error || 'Silverdat no ha devuelto datos' };
+        } catch { return { error: abortRef.current ? 'Detenido' : 'Sin conexión con ORION' }; }
         finally { clearInterval(poll); }
     };
 
@@ -743,7 +706,7 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
             const vehicle = buildVehicle(row, sd, id_veh);
             mergeMap.set(matricula, vehicle);
             done++;
-            setProgress(p => ({ current: done, total: uniqueRows.length, log: [...p.log, { plate: matricula, ok: !!sd, marca: sd?.marca, modelo: sd?.modelo?.split(' ')[0], fromCache: !!result.fromCache }] }));
+            setProgress(p => ({ current: done, total: uniqueRows.length, log: [...p.log, { plate: matricula, ok: !!sd, marca: sd?.marca, modelo: sd?.modelo?.split(' ')[0], fromCache: !!result.fromCache, error: result.error }] }));
         };
 
         // 3 workers en paralelo — cola compartida
@@ -1021,7 +984,7 @@ export default function HojaAutomatico({ header, carpetaActiva, onComplete, onVe
                                             {progress.log.slice(-10).map((entry, i) => (
                                                 <div key={i} className={entry.ok ? '' : 'bad'}>
                                                     <span className="pl">{entry.plate}</span>
-                                                    <span className="muted">{entry.ok ? (entry.marca ?? '') : 'sin datos'}</span>
+                                                    <span className="muted" title={entry.ok ? undefined : entry.error}>{entry.ok ? (entry.marca ?? '') : `sin datos${entry.error ? ` · ${entry.error}` : ''}`}</span>
                                                     {entry.ok && entry.fromCache && <span className="muted">histórico</span>}
                                                 </div>
                                             ))}

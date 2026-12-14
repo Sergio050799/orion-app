@@ -14,6 +14,10 @@ import { cubreAnio, distanciaAnios, anioSinConfirmar } from '@/core/catalogo/sel
 import { anioAceptado } from '@/core/catalogo/ventanasSistema';
 import { VENTANAS_SEMILLA, type MapaVentanas } from '@/core/catalogo/ventanasSistema';
 import { cargarVentanas } from '@/lib/ventanasSistemaClient';
+import SilverdatModal from '@/components/saas/SilverdatModal';
+import { reconciliar, type CampoVehiculo, type DatosSilverdat } from '@/core/silverdat/reconciliar';
+import { leerPlantillaFlota } from '@/core/flotas/leerPlantilla';
+import { matriculaNorm } from '@/core/flotas/filas';
 
 function estimateYear(plate: string): { year: number } | null {
   const r = resolvePlate(plate.trim().toUpperCase());
@@ -241,7 +245,38 @@ interface Props {
   /** quién y cuándo dio por buena cada identificación (matrícula limpia → registro) */
   initialVerificacionRegistro?: Record<string, { por: string; fecha: string }>;
   onVerificacionChange?: (info: Record<string, InfoVerificacion>, ok: Record<string, string>, registro: Record<string, { por: string; fecha: string }>) => void;
+  /** datos de vehículo actualizados desde PRE-EMISIÓN (Silverdat o plantilla nueva): matrícula normalizada → campos a cambiar en TRABAJO */
+  onDatosVehiculos?: (parches: Record<string, Record<string, string>>) => void;
+  /** flota abierta: queda anotada en el historial de consultas de Silverdat */
+  carpetaInfo?: { id: string; nombre: string; corredor_id?: string };
 }
+
+/** Campos de la fila de TRABAJO que PRE-EMISIÓN muestra y usa para identificar el vehículo. */
+function datosDeFila(r: Record<string, string>) {
+  return {
+    matricula:           r['matricula'] ?? '',
+    marca:               r['marca'] ?? '',
+    modelo:              r['modelo'] ?? '',
+    tipo:                r['tipo_vehiculo'] ?? '',
+    kw:                  r['kw'] ?? '',
+    cv:                  r['cv'] ?? '',
+    tn:                  r['tn'] ?? '',
+    combustible:         r['combustible'] ?? '',
+    anyo_matricula:      r['anyo_matricula'] ?? '',
+    anyo_fabricacion:    r['anyo_fabricacion'] ?? '',
+    anyo_fab_fuente:     r['anyo_fab_fuente'] ?? '',
+    fecha_matriculacion: r['fecha_matriculacion'] ?? '',
+    plazas:              r['plazas'] ?? '',
+    acabado:             [r['version'], r['variante']].map(x => (x ?? '').trim()).filter(Boolean).join(' '),
+    cilindrada:          r['cilindrada'] ?? '',
+    puertas:             r['puertas'] ?? '',
+    plazas_manual:       r['plazas_manual'] ?? '',
+  };
+}
+
+/** Datos del VEHÍCULO que una plantilla nueva puede actualizar en PRE-EMISIÓN (los del seguro y la tipología no se tocan aquí). */
+const CAMPOS_PLANTILLA = ['marca', 'modelo', 'version', 'variante', 'kw', 'cv', 'cilindrada', 'combustible', 'plazas', 'puertas', 'tn',
+  'anyo_fabricacion', 'anyo_matricula', 'fecha_matriculacion', 'vin'] as const;
 
 export type { InfoVerificacion };
 
@@ -383,26 +418,10 @@ function StatusChip({ status }: { status: EstadoVis }) {
 
 // ─── HojaPreEmision ───────────────────────────────────────────────────────────
 
-export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalogoChange, onVehiclesUpdate, initialVerificacionOk, initialVerificacionRegistro, onVerificacionChange }: Props) {
+export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalogoChange, onVehiclesUpdate, initialVerificacionOk, initialVerificacionRegistro, onVerificacionChange, onDatosVehiculos, carpetaInfo }: Props) {
   const initial = useMemo<VehicleEmision[]>(() =>
     trabajoRows.filter(r => r['matricula']?.trim()).map(r => ({
-      matricula:           r['matricula'] ?? '',
-      marca:               r['marca'] ?? '',
-      modelo:              r['modelo'] ?? '',
-      tipo:                r['tipo_vehiculo'] ?? '',
-      kw:                  r['kw'] ?? '',
-      cv:                  r['cv'] ?? '',
-      tn:                  r['tn'] ?? '',
-      combustible:         r['combustible'] ?? '',
-      anyo_matricula:      r['anyo_matricula'] ?? '',
-      anyo_fabricacion:    r['anyo_fabricacion'] ?? '',
-      anyo_fab_fuente:     r['anyo_fab_fuente'] ?? '',
-      fecha_matriculacion: r['fecha_matriculacion'] ?? '',
-      plazas:              r['plazas'] ?? '',
-      acabado:             [r['version'], r['variante']].map(x => (x ?? '').trim()).filter(Boolean).join(' '),
-      cilindrada:          r['cilindrada'] ?? '',
-      puertas:             r['puertas'] ?? '',
-      plazas_manual:       r['plazas_manual'] ?? '',
+      ...datosDeFila(r),
       status:              'pendiente' as EmisionStatus,
       candidatos:          [],
       seleccionado:        null,
@@ -1173,6 +1192,165 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
   const idsDistintos = new Set(vehicles.filter(v => v.seleccionado).map(v => v.seleccionado!.id_veh)).size;
   const hayBuscando = vehicles.some(v => v.searching);
 
+  // ── Actualizar datos de los vehículos desde PRE-EMISIÓN: Silverdat o plantilla nueva ──
+  const trabajoRowsRef = useRef(trabajoRows);
+  trabajoRowsRef.current = trabajoRows;
+  const [sdTrabajando, setSdTrabajando] = useState('');            // texto de progreso ('' = parado)
+  const [avisoDatos, setAvisoDatos]     = useState<string[] | null>(null);
+  const [sdLogin, setSdLogin]           = useState(false);
+  const sdPararRef                      = useRef(false);
+  const sdPendienteRef                  = useRef<{ mats: string[]; modo: 'manda' | 'vacios'; previo: string[] } | null>(null);
+  const plantillaRef                    = useRef<HTMLInputElement>(null);
+
+  /** Fila de TRABAJO con lo que se haya corregido a mano en esta pantalla (marca, modelo, años). */
+  const filaActual = useCallback((mat: string): Record<string, string> | null => {
+    const r = trabajoRowsRef.current.find(x => matriculaNorm(x['matricula']) === mat);
+    if (!r) return null;
+    const v = vehiclesRef.current.find(x => matriculaNorm(x.matricula) === mat);
+    if (!v) return { ...r };
+    const fila: Record<string, string> = { ...r, marca: v.marca, modelo: v.modelo, anyo_fabricacion: v.anyo_fabricacion, anyo_fab_fuente: v.anyo_fab_fuente };
+    if (v.anyo_matricula) fila.anyo_matricula = v.anyo_matricula;
+    return fila;
+  }, []);
+
+  /** Aplica las filas nuevas: aquí, en TRABAJO (padre) y relanza la búsqueda de los que no tienen ID. */
+  const aplicarFilas = useCallback((filas: Map<string, Record<string, string>>) => {
+    if (filas.size === 0) return;
+    const parches: Record<string, Record<string, string>> = {};
+    filas.forEach((fila, mat) => {
+      const antes = trabajoRowsRef.current.find(x => matriculaNorm(x['matricula']) === mat) ?? {};
+      const p: Record<string, string> = {};
+      for (const k of Object.keys(fila)) if (String(fila[k] ?? '') !== String(antes[k] ?? '')) p[k] = String(fila[k] ?? '');
+      for (const k of ['sd_mantener', 'sd_plantilla']) if (antes[k] !== undefined && fila[k] === undefined) p[k] = '';
+      if (Object.keys(p).length > 0) parches[mat] = p;
+    });
+    // Los que no tienen ID se vuelven a buscar con los datos nuevos; los que ya la tienen la conservan
+    const aBuscar = vehiclesRef.current.map((v, i) => ({ v, i }))
+      .filter(({ v }) => filas.has(matriculaNorm(v.matricula)) && !v.seleccionado && !v.searching).map(x => x.i);
+    setVehicles(prev => prev.map(v => {
+      const fila = filas.get(matriculaNorm(v.matricula));
+      if (!fila) return v;
+      // la matrícula se deja como estaba y las plazas escritas a mano en esta pantalla se respetan
+      return { ...v, ...datosDeFila(fila), matricula: v.matricula, plazas_manual: v.plazas_manual };
+    }));
+    pendingNotifyRef.current = true;
+    if (Object.keys(parches).length > 0) onDatosVehiculos?.(parches);
+    setTimeout(() => { aBuscar.forEach(i => { searchedMatsRef.current.add(vehiclesRef.current[i]?.matricula ?? ''); handleSearchRef.current(i); }); }, 80);
+  }, [onDatosVehiculos]);
+
+  /**
+   * Consulta Silverdat de una en una. Lo ya consultado sale de la memoria de ORION (30 días) sin gastar consulta.
+   *  · 'manda'  → Silverdat (DGT) sustituye lo que no coincida, salvo la tipología y el año escrito a mano.
+   *  · 'vacios' → solo rellena lo que esté vacío (tras subir una plantilla, que es la corrección del usuario).
+   */
+  const traerSilverdat = useCallback(async (mats: string[], modo: 'manda' | 'vacios', previo: string[] = []) => {
+    if (mats.length === 0) return;
+    try {
+      const d = await (await fetch('/api/silverdat/login', { signal: AbortSignal.timeout(8000) })).json();
+      if (!d.hasSession) { sdPendienteRef.current = { mats, modo, previo }; setSdLogin(true); return; }
+    } catch { sdPendienteRef.current = { mats, modo, previo }; setSdLogin(true); return; }
+    sdPararRef.current = false;
+    setAvisoDatos(null);
+    const filas = new Map<string, Record<string, string>>();
+    const fallos: string[] = [];
+    let memoria = 0, nuevas = 0, soloDgt = 0, tipoDistinto = 0, sinSesion = false;
+    for (let i = 0; i < mats.length; i++) {
+      if (sdPararRef.current) break;
+      const mat = mats[i];
+      setSdTrabajando(`Silverdat ${i + 1}/${mats.length} · ${mat}`);
+      try {
+        const res = await fetch('/api/silverdat/enrich', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matriculas: [mat], carpeta_id: carpetaInfo?.id ?? '', carpeta_nombre: carpetaInfo?.nombre ?? '', corredor_id: carpetaInfo?.corredor_id ?? '' }),
+        });
+        if (res.status === 401) { sinSesion = true; break; }
+        const r = (await res.json()).results?.[0];
+        if (!r?.ok || !r.vehicle) { fallos.push(`${mat} (${r?.error || 'sin datos'})`); continue; }
+        if (r.fromCache) memoria++; else nuevas++;
+        const sv = r.vehicle as DatosSilverdat;
+        if (sv.anyo_fab_fuente === 'matriculacion' || !sv.anyo_fabricacion) soloDgt++;
+        const base = filaActual(mat);
+        if (!base) continue;
+        const mantener: CampoVehiculo[] = ['tipo_vehiculo'];       // la tipología decide coberturas y prima: no se cambia aquí
+        if (base.anyo_fab_fuente === 'manual') mantener.push('anyo_fabricacion');
+        const rec = reconciliar(base, { ...sv, matricula: mat }, { mantener });
+        if (rec.discrepancias.some(x => x.campo === 'tipo_vehiculo')) tipoDistinto++;
+        if (modo === 'manda') filas.set(mat, rec.fila);
+        else if (rec.rellenados.length > 0) {
+          const fila = { ...base };
+          for (const c of rec.rellenados) fila[c] = rec.fila[c];
+          if (rec.rellenados.includes('anyo_fabricacion')) fila.anyo_fab_fuente = rec.fila.anyo_fab_fuente;
+          filas.set(mat, fila);
+        }
+      } catch { fallos.push(`${mat} (sin conexión)`); }
+    }
+    setSdTrabajando('');
+    aplicarFilas(filas);
+    const lineas = [...previo];
+    lineas.push(`Silverdat: ${nf(memoria + nuevas)} de ${nf(mats.length)} con datos (${nf(nuevas)} ${nuevas === 1 ? 'consulta nueva' : 'consultas nuevas'}, ${nf(memoria)} de la memoria de ORION) · ${nf(filas.size)} ${filas.size === 1 ? 'vehículo actualizado' : 'vehículos actualizados'}.`);
+    if (soloDgt > 0) lineas.push(`${nf(soloDgt)} sin año de fabricación en Silverdat (solo datos de la DGT): se usa el de matriculación si no había otro.`);
+    if (tipoDistinto > 0) lineas.push(`${nf(tipoDistinto)} con tipología distinta según Silverdat: no se cambia aquí porque afecta a coberturas y prima; revísala en TRABAJO.`);
+    if (fallos.length > 0) lineas.push(`Sin datos (${nf(fallos.length)}): ${fallos.slice(0, 12).join(', ')}${fallos.length > 12 ? ` y ${nf(fallos.length - 12)} más` : ''}.`);
+    if (sdPararRef.current) lineas.push('Detenido antes de terminar.');
+    if (sinSesion) lineas.push('La sesión de Silverdat ha caducado: vuelve a conectar y repite.');
+    setAvisoDatos(lineas);
+    if (sinSesion) setSdLogin(true);
+  }, [aplicarFilas, carpetaInfo, filaActual]);
+
+  const pedirSilverdat = () => {
+    const marcados = [...checkedRows].map(i => vehicles[i]).filter(Boolean);
+    const lista = (marcados.length > 0 ? marcados : vehicles).map(v => matriculaNorm(v.matricula)).filter(Boolean);
+    const mats = [...new Set(lista)];
+    if (mats.length === 0) return;
+    if (!window.confirm(`Se van a pedir a Silverdat los datos de ${mats.length} ${mats.length === 1 ? 'vehículo' : 'vehículos'}${marcados.length > 0 ? ' (los marcados)' : ' (toda la flota)'}.\n\nLos que ya se consultaron salen de la memoria de ORION y no gastan consulta. La tipología y los años escritos a mano no se cambian.\n\n¿Continuar?`)) return;
+    void traerSilverdat(mats, 'manda');
+  };
+
+  /** Plantilla nueva: actualiza los datos de los vehículos que ya están en la flota. No añade ni quita vehículos. */
+  const subirPlantilla = async (file: File) => {
+    setAvisoDatos(null);
+    let leidas: Record<string, string>[];
+    try { leidas = (await leerPlantillaFlota(file)).filas.filter(r => r['matricula']?.trim()); }
+    catch { setAvisoDatos(['No se ha podido leer la plantilla. No se ha cambiado nada.']); return; }
+    if (leidas.length === 0) { setAvisoDatos(['La plantilla no trae matrículas. No se ha cambiado nada.']); return; }
+    const porMat = new Map<string, Record<string, string>>();
+    for (const r of leidas) { const m = matriculaNorm(r['matricula']); if (m && !porMat.has(m)) porMat.set(m, r); }
+    const enFlota = new Set(vehiclesRef.current.map(v => matriculaNorm(v.matricula)).filter(Boolean));
+    const filas = new Map<string, Record<string, string>>();
+    const coinciden: string[] = [];
+    let tipoDistinto = 0;
+    porMat.forEach((t, mat) => {
+      if (!enFlota.has(mat)) return;
+      coinciden.push(mat);
+      const base = filaActual(mat);
+      if (!base) return;
+      const fila = { ...base };
+      let cambia = false;
+      for (const c of CAMPOS_PLANTILLA) {
+        const val = String(t[c] ?? '').trim();
+        if (!val || ((c === 'kw' || c === 'cv') && !(parseFloat(val.replace(',', '.')) > 0))) continue;
+        if (val.toUpperCase() === String(fila[c] ?? '').trim().toUpperCase()) continue;
+        fila[c] = val; cambia = true;
+        if (c === 'anyo_fabricacion') fila.anyo_fab_fuente = 'fabricacion';
+      }
+      const tipoT = String(t['tipo_vehiculo'] ?? '').trim();
+      if (tipoT && tipoT.toUpperCase() !== String(base['tipo_vehiculo'] ?? '').trim().toUpperCase()) tipoDistinto++;
+      if (cambia) filas.set(mat, fila);
+    });
+    aplicarFilas(filas);
+    const nuevas = [...porMat.keys()].filter(m => !enFlota.has(m));
+    const faltan = [...enFlota].filter(m => !porMat.has(m));
+    const lineas = [`Plantilla «${file.name}»: ${nf(coinciden.length)} ${coinciden.length === 1 ? 'vehículo de la flota encontrado' : 'vehículos de la flota encontrados'} · ${nf(filas.size)} con datos actualizados.`];
+    if (tipoDistinto > 0) lineas.push(`${nf(tipoDistinto)} con tipología distinta en la plantilla: no se cambia aquí porque afecta a coberturas y prima; cámbiala en TRABAJO.`);
+    if (nuevas.length > 0) lineas.push(`${nf(nuevas.length)} en la plantilla que NO están en la flota (no se añaden aquí): ${nuevas.slice(0, 12).join(', ')}${nuevas.length > 12 ? ` y ${nf(nuevas.length - 12)} más` : ''}.`);
+    if (faltan.length > 0) lineas.push(`${nf(faltan.length)} de la flota que no vienen en la plantilla (se dejan como estaban): ${faltan.slice(0, 12).join(', ')}${faltan.length > 12 ? ` y ${nf(faltan.length - 12)} más` : ''}.`);
+    setAvisoDatos(lineas);
+    if (coinciden.length > 0 && window.confirm(`Plantilla aplicada: ${filas.size} de ${coinciden.length} vehículos actualizados.\n\n¿Completar además con Silverdat lo que siga vacío? (lo ya consultado sale de la memoria de ORION, sin gastar consulta)`)) {
+      // un respiro para que las filas recién aplicadas lleguen a TRABAJO antes de completar
+      setTimeout(() => { void traerSilverdat(coinciden, 'vacios', lineas); }, 300);
+    }
+  };
+
   const buscarPendientes = () => {
     vehicles.forEach((v, i) => { if (!v.seleccionado && !v.searching) handleSearch(i); });
   };
@@ -1200,9 +1378,40 @@ export default function HojaPreEmision({ trabajoRows, initialSeleccion, onCatalo
               setVehicles(prev => prev.map(v => v.searching ? { ...v, searching: false, status: v.candidatos.length > 0 ? 'pendiente' : 'sin_catalogo' } : v));
             }}>Detener búsqueda</button>
           )}
+          {sdTrabajando ? (
+            <>
+              <span className="dg-sub" style={{ margin: 0 }} role="status">{sdTrabajando}</span>
+              <button className="mini" onClick={() => { sdPararRef.current = true; }}>Detener</button>
+            </>
+          ) : vehicles.length > 0 && (
+            <>
+              <button className="mini" onClick={() => plantillaRef.current?.click()}
+                title="Sube la plantilla corregida: actualiza los datos de los vehículos que ya están en la flota, sin tocar SINCO ni la oferta">
+                Subir nueva plantilla
+              </button>
+              <button className="mini" onClick={pedirSilverdat}
+                title="Trae de Silverdat marca, modelo, potencia, plazas y años. Si hay vehículos marcados, solo esos">
+                Traer datos de Silverdat{checkedRows.size > 0 ? ` (${nf(checkedRows.size)})` : ''}
+              </button>
+            </>
+          )}
+          <input ref={plantillaRef} type="file" accept=".xlsx,.xls" hidden aria-label="Plantilla de flota corregida"
+            onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void subirPlantilla(f); }} />
           <button className="mini" onClick={handleDownloadEmision} disabled={listos === 0}>Exportar Excel</button>
         </div>
       </div>
+      {avisoDatos && (
+        <div className="notice" role="status" style={{ flexShrink: 0 }}>
+          <span className="ttl">Datos de los vehículos</span>
+          {avisoDatos.map((l, i) => <div key={i}>{l}</div>)}
+          <button type="button" className="mini" style={{ marginTop: 8 }} onClick={() => setAvisoDatos(null)}>Entendido</button>
+        </div>
+      )}
+      {sdLogin && (
+        <SilverdatModal
+          onClose={() => { setSdLogin(false); sdPendienteRef.current = null; }}
+          onSuccess={() => { setSdLogin(false); const p = sdPendienteRef.current; sdPendienteRef.current = null; if (p) void traerSilverdat(p.mats, p.modo, p.previo); }} />
+      )}
 
       <div className="stepscroll">
         {vehicles.length === 0 ? (

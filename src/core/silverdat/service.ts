@@ -105,7 +105,8 @@ function sdHeaders(extra?: Record<string, string>): Record<string, string> {
 
 async function sdFetch(url: string, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  // 30 s: el paso del bastidor tarda ~5 s en camiones y 12 s se quedaba corto en cuanto Silverdat iba lento
+  const timeout = setTimeout(() => controller.abort(), 30000);
   try {
     const res = await fetch(url, {
       ...init,
@@ -254,7 +255,24 @@ export interface SilverdatVehicle {
   raw_mat?: any;           // full consultaMatricula response for debugging
 }
 
-export async function queryByMatricula(matricula: string): Promise<{ ok: boolean; vehicle?: SilverdatVehicle; error?: string; debug?: string }> {
+export interface ResultadoConsulta {
+  ok: boolean; vehicle?: SilverdatVehicle; error?: string; debug?: string;
+  /** el paso del bastidor falló por red o tiempo: solo hay datos de la DGT; no se guarda en la caché para poder reintentar */
+  parcial?: boolean;
+}
+
+// COLA: Silverdat atiende una sola consulta a la vez por sesión, y los pasos de una consulta dependen del anterior
+// (cargarLibroVin no lleva parámetros). Lanzar varias matrículas en paralelo las hacía esperar unas a otras hasta
+// agotar el tiempo y se perdía el vehículo entero. Aquí se encadenan: da igual cuántas pida la pantalla a la vez.
+const gCola = globalThis as unknown as { __silverdatCola?: Promise<unknown> };
+
+export function queryByMatricula(matricula: string): Promise<ResultadoConsulta> {
+  const turno = (gCola.__silverdatCola ?? Promise.resolve()).then(() => consultarMatricula(matricula));
+  gCola.__silverdatCola = turno.catch(() => undefined);
+  return turno;
+}
+
+async function consultarMatricula(matricula: string): Promise<ResultadoConsulta> {
   if (!hasSession()) {
     return { ok: false, error: "No hay sesión Silverdat activa" };
   }
@@ -302,13 +320,20 @@ export async function queryByMatricula(matricula: string): Promise<{ ok: boolean
 
     // ── Step 3: consultaVin.php (if VIN available) ──────────────────────
     // Commercial vehicles may only provide VIN in BASTIDOR_ITV, not matData.vin
+    // Si este paso falla (red, tiempo agotado) NO se tira el vehículo: ya tenemos los datos de la DGT.
     let vinData: any = null;
+    let parcial = false;
     const vinForLookup = matData.vin || matData.BASTIDOR_ITV;
     if (vinForLookup) {
-      const vinRes = await sdFetch(
-        `${BASE}/consultaVin.php?vin=${encodeURIComponent(vinForLookup)}&searchByVin=true`
-      );
-      vinData = await vinRes.json().catch(() => null);
+      try {
+        const vinRes = await sdFetch(
+          `${BASE}/consultaVin.php?vin=${encodeURIComponent(vinForLookup)}&searchByVin=true`
+        );
+        vinData = await vinRes.json().catch(() => null);
+      } catch (e: any) {
+        parcial = true;
+        console.log(`[Silverdat][${plate}] consultaVin.php FALLO ${e?.name ?? ''}: ${e?.message ?? e} — se devuelven solo los datos de la DGT`);
+      }
     }
 
     // ── Step 4: cargarLibroVin.php ──────────────────────────────────────
@@ -380,10 +405,12 @@ export async function queryByMatricula(matricula: string): Promise<{ ok: boolean
       `fullData.XML: ${fullData?.XML ? fullData.XML.length + ' chars' : 'none'}`,
     ];
 
-    return { ok: true, vehicle, debug: debugParts.join(' | ') };
+    return { ok: true, vehicle, parcial, debug: debugParts.join(' | ') };
 
   } catch (err: any) {
-    return { ok: false, error: err.message || "Error consultando Silverdat" };
+    const lento = err?.name === 'AbortError' || err?.name === 'TimeoutError';
+    console.log(`[Silverdat][${plate}] FALLO ${err?.name ?? ''}: ${err?.message ?? err}`);
+    return { ok: false, error: lento ? "Silverdat no ha respondido a tiempo" : (err.message || "Error consultando Silverdat") };
   }
 }
 
